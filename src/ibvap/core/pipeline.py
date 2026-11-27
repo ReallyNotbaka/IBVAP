@@ -760,9 +760,7 @@ class MiniPipeline:
             )
             if ev_end is None:
                 continue
-            transactional_write(
-                ev_end, dedup_key=f"{camera_id}:{zone_id}:exit:{tid}:{stream_epoch}:{int(now_ts // 3)}"
-            )
+            transactional_write(ev_end, dedup_key=f"{camera_id}:{zone_id}:exit:{tid}:{stream_epoch}:{int(now_ts // 3)}")
             self.events_created += 1
             if primary_event is None:
                 primary_event = ev_end

@@ -74,9 +74,7 @@ class _ReentrantAsyncLock:
                 self._owner = None
 
 
-_LOOP_DB_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _ReentrantAsyncLock] = (
-    weakref.WeakKeyDictionary()
-)
+_LOOP_DB_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _ReentrantAsyncLock] = weakref.WeakKeyDictionary()
 
 
 @contextlib.asynccontextmanager

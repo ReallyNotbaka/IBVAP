@@ -358,11 +358,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
         if stop.is_set() or camera_id not in _CAMERAS:
             return
         ih, iw = img.shape[:2]
-        preview = (
-            cv2.resize(img, (1280, int(ih * 1280 / iw)), interpolation=cv2.INTER_LINEAR)
-            if iw > 1280
-            else img
-        )
+        preview = cv2.resize(img, (1280, int(ih * 1280 / iw)), interpolation=cv2.INTER_LINEAR) if iw > 1280 else img
         ok, encoded = cv2.imencode(".jpg", preview, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
         if ok and not stop.is_set() and camera_id in _CAMERAS:
             frame_bytes = encoded.tobytes()
@@ -589,12 +585,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                             cooldown_s = 1.8 if (vehicle_id != 0 and vehicle_id in track_plates) else 0.45
                             ocr_due = now_mono_ocr - ocr_last_submitted.get(throttle_key, 0.0) >= cooldown_s
                             track_ready = track_hits.get(vehicle_id, 0) >= 2
-                            if (
-                                track_ready
-                                and ocr_due
-                                and len(pending_ocr) < 3
-                                and crop_plate_boxes
-                            ):
+                            if track_ready and ocr_due and len(pending_ocr) < 3 and crop_plate_boxes:
                                 ocr_last_submitted[throttle_key] = now_mono_ocr
                                 ocr_future = ocr_executor.submit(
                                     recognize_vehicle,

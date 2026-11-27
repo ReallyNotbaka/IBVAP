@@ -374,9 +374,7 @@ class OCRReader:
                                     max(b1[2], b2[2]),
                                     max(b1[3], b2[3]),
                                 )
-                                candidates.append(
-                                    PlateCandidate(merged, min(c1, c2), quality, union_box)
-                                )
+                                candidates.append(PlateCandidate(merged, min(c1, c2), quality, union_box))
                 return candidates
         except Exception as e:
             logger.warning("paddle_ocr_failed", extra={"error": str(e)[:200]})
