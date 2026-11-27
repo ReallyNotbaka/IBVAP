@@ -23,6 +23,8 @@ def linear_sum_assignment_numpy(cost_matrix: np.ndarray) -> tuple[np.ndarray, np
     Finds minimum weight bipartite matching for any rectangular cost matrix.
     """
     cost = np.array(cost_matrix, dtype=float)
+    if cost.ndim != 2:
+        raise ValueError("cost_matrix must be 2-dimensional")
     transposed = False
     if cost.shape[0] > cost.shape[1]:
         cost = cost.T
@@ -31,6 +33,7 @@ def linear_sum_assignment_numpy(cost_matrix: np.ndarray) -> tuple[np.ndarray, np
     n_rows, n_cols = cost.shape
     if n_rows == 0 or n_cols == 0:
         return np.array([], dtype=int), np.array([], dtype=int)
+    cost = np.where(np.isfinite(cost), cost, 1e9)
     if n_rows == 1 and n_cols == 1:
         # Fast path: single candidate pair needs no Kuhn-Munkres iterations.
         return np.array([0]), np.array([0])
@@ -45,6 +48,7 @@ def linear_sum_assignment_numpy(cost_matrix: np.ndarray) -> tuple[np.ndarray, np
         visited = np.zeros(n_cols, dtype=bool)
         marked_i = i
         marked_j = -1
+        aborted = False
         while marked_i != -1:
             j_star = -1
             delta = np.inf
@@ -60,6 +64,9 @@ def linear_sum_assignment_numpy(cost_matrix: np.ndarray) -> tuple[np.ndarray, np
                     if mins[j] < delta:
                         delta = mins[j]
                         j_star = j
+            if j_star == -1:
+                aborted = True
+                break
             for j in range(n_cols):
                 if visited[j]:
                     u[p[j]] += delta
@@ -71,6 +78,8 @@ def linear_sum_assignment_numpy(cost_matrix: np.ndarray) -> tuple[np.ndarray, np
             marked_j = j_star
             marked_i = p[j_star]
 
+        if aborted:
+            continue
         while marked_j != -1:
             prev_j = links[marked_j]
             p[marked_j] = i if prev_j == -1 else p[prev_j]
@@ -187,13 +196,14 @@ def associate_faces_to_tracks(
         dict mapping track_id -> face_dict
     """
     person_tracks = [t for t in tracks if t.class_name == "person"]
-    if not person_tracks or not faces:
+    valid_faces = [f for f in faces if f.get("quality_passed", True) is not False]
+    if not person_tracks or not valid_faces:
         return {}
 
     # Vectorised cost build: replaces the per-pair Python loop + math.sqrt
     # with broadcast numpy ops. Gating math and thresholds are unchanged.
     t_boxes = np.array([t.bbox_norm for t in person_tracks], dtype=np.float64)
-    f_boxes = np.array([f["bbox_norm"] for f in faces], dtype=np.float64)
+    f_boxes = np.array([f["bbox_norm"] for f in valid_faces], dtype=np.float64)
 
     tx1, ty1, tx2, ty2 = t_boxes[:, 0], t_boxes[:, 1], t_boxes[:, 2], t_boxes[:, 3]
     tw = np.maximum(1e-5, tx2 - tx1)
@@ -253,6 +263,6 @@ def associate_faces_to_tracks(
     for r, c in zip(rows, cols, strict=True):
         if cost_matrix[r, c] <= max_cost:
             trk_id = person_tracks[r].track_id
-            assignments[trk_id] = faces[c]
+            assignments[trk_id] = valid_faces[c]
 
     return assignments

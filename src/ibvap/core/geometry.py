@@ -110,7 +110,10 @@ def validate_line(points: list[list[float]]) -> str | None:
     """Validate 2-point line fence/tripwire."""
     if len(points) != 2:
         return "Line fence requires exactly 2 points"
-    for x, y in points:
+    for pt in points:
+        if len(pt) != 2:
+            return "Each point must have [x, y] coordinates"
+        x, y = pt
         if not (math.isfinite(x) and math.isfinite(y)):
             return "Non-finite coordinate"
         if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
@@ -132,15 +135,18 @@ def validate_polygon(points: list[list[float]]) -> str | None:
         return "Polygon needs >=3 vertices"
     if len(points) > 32:
         return "Too many vertices (max 32)"
-    # unique
-    uniq = {tuple(p) for p in points}
-    if len(uniq) < 3:
-        return "Need >=3 unique vertices"
-    for x, y in points:
+    for pt in points:
+        if len(pt) != 2:
+            return "Each vertex must have [x, y] coordinates"
+        x, y = pt
         if not (math.isfinite(x) and math.isfinite(y)):
             return "Non-finite coordinate"
         if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
             return "Coordinate out of [0,1]"
+    # unique
+    uniq = {(float(p[0]), float(p[1])) for p in points}
+    if len(uniq) < 3:
+        return "Need >=3 unique vertices"
     # area via shoelace
     area = 0.0
     for i in range(len(points)):
@@ -188,6 +194,6 @@ def point_in_polygon(x: float, y: float, polygon: list[list[float]]) -> bool:
     for i in range(n):
         x1, y1 = poly[i]
         x2, y2 = poly[(i + 1) % n]
-        if ((y1 > y) != (y2 > y)) and (x < (x2 - x1) * (y - y1) / (y2 - y1 + 1e-9) + x1):
+        if ((y1 > y) != (y2 > y)) and (x < (x2 - x1) * (y - y1) / (y2 - y1) + x1):
             inside = not inside
     return inside

@@ -6,8 +6,9 @@ import {
   type Camera,
   type RadarCalibrationRequest,
 } from "../lib/api";
-import { CloseIcon, CrosshairIcon, CheckCircleIcon, AlertTriangleIcon } from "./Icons";
+import { CrosshairIcon, CheckCircleIcon, AlertTriangleIcon } from "./Icons";
 import { clientToNorm } from "./useCanvasCoords";
+import { ModalShell } from "./ui/ModalShell";
 
 export interface RadarCalibrationModalProps {
   isOpen: boolean;
@@ -67,10 +68,35 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
 
   const [saving, setSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [streamError, setStreamError] = useState(false);
+  const [imgAspect, setImgAspect] = useState<number | null>(null);
 
   const videoContainerRef = useRef<HTMLDivElement>(null);
+  const statusTimerRef = useRef<number | null>(null);
 
   const activeCamera = cameras.find((c: Camera) => c.id === selectedCameraId) || cameras[0];
+
+  useEffect(() => {
+    setStreamError(false);
+    setImgAspect(null);
+  }, [isOpen, activeCamera?.id]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      if (statusTimerRef.current !== null) {
+        window.clearTimeout(statusTimerRef.current);
+        statusTimerRef.current = null;
+      }
+      setStatusMessage(null);
+      setActivePointIdx(null);
+    }
+    return () => {
+      if (statusTimerRef.current !== null) {
+        window.clearTimeout(statusTimerRef.current);
+        statusTimerRef.current = null;
+      }
+    };
+  }, [isOpen]);
 
   // Derive ground points in meters from selected preset or custom values
   const getGroundPoints = useCallback((): [number, number][] => {
@@ -134,11 +160,15 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
       };
 
       await calibrateRadar(payload);
+      if (statusTimerRef.current !== null) {
+        window.clearTimeout(statusTimerRef.current);
+      }
       setStatusMessage({
         type: "success",
         text: `Homography calibrated successfully for "${activeCamera.name}". Radar projection active!`,
       });
-      setTimeout(() => {
+      statusTimerRef.current = window.setTimeout(() => {
+        statusTimerRef.current = null;
         setStatusMessage(null);
       }, 3500);
     } catch (err: unknown) {
@@ -164,200 +194,189 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
     points.length >= 3 ? points.map(([x, y]) => `${x * 100},${y * 100}`).join(" ") : "";
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 modal-backdrop-animate font-sans"
-      onClick={onClose}
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      title="Visual 4-Point Homography Calibration"
+      subtitle="Calibrate Bird's-Eye View (BEV) 2D radar coordinates by mapping 4 ground boundary points"
+      icon={<CrosshairIcon className="w-5 h-5" />}
+      iconTone="ok"
+      maxWidth="58rem"
     >
-      <div
-        className="modal-content-animate relative w-full max-w-4xl rounded-2xl border border-emerald-500/30 bg-slate-950 text-slate-100 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-emerald-500/20 px-6 py-4 bg-slate-900/60">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-950/80 border border-emerald-500/40 text-emerald-400">
-              <CrosshairIcon className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-base font-bold tracking-tight text-emerald-400 font-mono">
-                Visual 4-Point Homography Calibration
-              </h2>
-              <p className="text-xs text-slate-400">
-                Calibrate Bird's-Eye View (BEV) 2D radar coordinates by mapping 4 ground boundary points
-              </p>
-            </div>
-          </div>
-          <button
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
-          >
-            <CloseIcon className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Status notification */}
+      <div className="space-y-4">
         {statusMessage && (
           <div
-            className={`mx-6 mt-4 p-3 rounded-xl border flex items-center gap-2 text-xs font-mono ${
+            className={`rounded-[var(--r-control)] border p-3 flex items-center gap-2 text-xs font-mono ${
               statusMessage.type === "success"
-                ? "bg-emerald-950/60 border-emerald-500/50 text-emerald-300"
-                : "bg-rose-950/60 border-rose-500/50 text-rose-300"
+                ? "bg-[var(--ok-soft)] border-[var(--ok-border)] text-[var(--ok)]"
+                : "bg-[var(--signal-soft)] border-[var(--signal-border)] text-[var(--signal)]"
             }`}
           >
             {statusMessage.type === "success" ? (
-              <CheckCircleIcon className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+              <CheckCircleIcon className="w-4 h-4 shrink-0" />
             ) : (
-              <AlertTriangleIcon className="w-4 h-4 text-rose-400 flex-shrink-0" />
+              <AlertTriangleIcon className="w-4 h-4 shrink-0" />
             )}
             <span>{statusMessage.text}</span>
           </div>
         )}
 
-        {/* Main Body */}
-        <div className="flex-1 overflow-y-auto p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Left: Video Canvas Area (7 Cols) */}
-          <div className="lg:col-span-8 flex flex-col gap-2">
-            <div className="flex items-center justify-between text-xs font-mono text-slate-400 mb-1">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          {/* Left: Video Canvas Area */}
+          <div className="lg:col-span-8 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between text-xs font-mono text-[var(--ink-muted)]">
               <span>Interactive Camera Viewport</span>
-              <span className="text-emerald-400">
+              <span className="text-[var(--ok)] font-semibold">
                 {activePointIdx !== null
                   ? `Click to reposition ${pointLabels[activePointIdx].label}`
                   : "Click video or handles to adjust calibration polygon"}
               </span>
             </div>
 
-            <div
-              ref={videoContainerRef}
-              onClick={handleContainerClick}
-              className="relative w-full aspect-video rounded-xl overflow-hidden border border-slate-800 bg-black cursor-crosshair select-none shadow-inner"
-            >
-              {activeCamera ? (
-                <img
-                  src={base(`/api/v1/cameras/${activeCamera.id}/stream`)}
-                  alt={activeCamera.name}
-                  className="w-full h-full object-contain pointer-events-none"
-                  onError={(e) => {
-                    // Fallback placeholder pattern if camera is offline
-                    e.currentTarget.style.display = "none";
-                  }}
-                />
-              ) : (
-                <div className="flex items-center justify-center h-full text-xs text-slate-500">
-                  No Camera Selected
-                </div>
-              )}
-
-              {/* Homography Calibration SVG Layer */}
-              <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 100 100" preserveAspectRatio="none">
-                {/* Ground Polygon Fill */}
-                {polygonPointsStr && (
-                  <polygon
-                    points={polygonPointsStr}
-                    fill="rgba(16, 185, 129, 0.15)"
-                    stroke="rgba(52, 211, 153, 0.8)"
-                    strokeWidth="2"
-                    vectorEffect="non-scaling-stroke"
-                    strokeDasharray="4 2"
-                  />
-                )}
-
-                {/* Perspective Guide Lines */}
-                {points.length === 4 && (
-                  <>
-                    {/* Near to Far left */}
-                    <line
-                      x1={points[0][0] * 100}
-                      y1={points[0][1] * 100}
-                      x2={points[3][0] * 100}
-                      y2={points[3][1] * 100}
-                      stroke="rgba(59, 130, 246, 0.6)"
-                      strokeWidth="1.5"
-                      vectorEffect="non-scaling-stroke"
-                    />
-                    {/* Near to Far right */}
-                    <line
-                      x1={points[1][0] * 100}
-                      y1={points[1][1] * 100}
-                      x2={points[2][0] * 100}
-                      y2={points[2][1] * 100}
-                      stroke="rgba(245, 158, 11, 0.6)"
-                      strokeWidth="1.5"
-                      vectorEffect="non-scaling-stroke"
-                    />
-                  </>
-                )}
-              </svg>
-
-              {/* Draggable Point Markers */}
-              {points.map(([u, v], idx) => {
-                const isActive = activePointIdx === idx;
-                const info = pointLabels[idx] || { label: `P${idx + 1}`, color: "#ffffff" };
-                return (
-                  <div
-                    key={idx}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setActivePointIdx(isActive ? null : idx);
-                    }}
-                    style={{
-                      left: `${u * 100}%`,
-                      top: `${v * 100}%`,
-                      transform: "translate(-50%, -50%)",
-                      borderColor: info.color,
-                    }}
-                    className={`absolute w-7 h-7 rounded-full border-2 flex items-center justify-center font-mono font-bold text-[10px] text-white shadow-lg cursor-pointer transition-transform ${
-                      isActive ? "scale-125 ring-4 ring-white/30" : "hover:scale-110"
-                    }`}
-                  >
-                    <div
-                      className="w-full h-full rounded-full flex items-center justify-center"
-                      style={{ backgroundColor: `${info.color}cc` }}
-                    >
-                      {idx + 1}
+            <div className="ui-optical-well flex items-center justify-center w-full max-h-[420px] overflow-hidden">
+              <div
+                ref={videoContainerRef}
+                onClick={handleContainerClick}
+                style={{
+                  aspectRatio: String(imgAspect ?? 16 / 9),
+                }}
+                className="relative w-full max-h-[420px] cursor-crosshair select-none overflow-hidden"
+              >
+                {activeCamera ? (
+                  streamError ? (
+                    <div className="flex flex-col items-center justify-center h-full gap-1.5 text-xs font-mono text-[#879590] px-4 text-center">
+                      <span>Stream preview unavailable for {activeCamera.name}</span>
+                      <span className="text-[11px]">Calibration points remain interactive below</span>
                     </div>
+                  ) : (
+                    <img
+                      key={activeCamera.id}
+                      src={base(`/api/v1/cameras/${activeCamera.id}/stream`)}
+                      alt={activeCamera.name}
+                      className="w-full h-full block object-fill pointer-events-none"
+                      onLoad={(e) => {
+                        const { naturalWidth, naturalHeight } = e.currentTarget;
+                        if (naturalWidth > 0 && naturalHeight > 0) {
+                          setImgAspect(naturalWidth / naturalHeight);
+                        }
+                      }}
+                      onError={() => setStreamError(true)}
+                    />
+                  )
+                ) : (
+                  <div className="flex items-center justify-center h-full text-xs text-[#879590]">
+                    No Camera Selected
                   </div>
-                );
-              })}
+                )}
+
+                {/* Homography Calibration SVG Layer */}
+                <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 100 100" preserveAspectRatio="none">
+                  {polygonPointsStr && (
+                    <polygon
+                      points={polygonPointsStr}
+                      fill="rgba(74, 210, 149, 0.16)"
+                      stroke="rgba(74, 210, 149, 0.85)"
+                      strokeWidth="2"
+                      vectorEffect="non-scaling-stroke"
+                      strokeDasharray="4 2"
+                    />
+                  )}
+
+                  {points.length === 4 && (
+                    <>
+                      <line
+                        x1={points[0][0] * 100}
+                        y1={points[0][1] * 100}
+                        x2={points[3][0] * 100}
+                        y2={points[3][1] * 100}
+                        stroke="rgba(110, 168, 255, 0.7)"
+                        strokeWidth="1.5"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                      <line
+                        x1={points[1][0] * 100}
+                        y1={points[1][1] * 100}
+                        x2={points[2][0] * 100}
+                        y2={points[2][1] * 100}
+                        stroke="rgba(242, 167, 75, 0.7)"
+                        strokeWidth="1.5"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    </>
+                  )}
+                </svg>
+
+                {/* Draggable Point Markers */}
+                {points.map(([u, v], idx) => {
+                  const isActive = activePointIdx === idx;
+                  const info = pointLabels[idx] || { label: `P${idx + 1}`, color: "#ffffff" };
+                  return (
+                    <div
+                      key={idx}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setActivePointIdx(isActive ? null : idx);
+                      }}
+                      style={{
+                        left: `${u * 100}%`,
+                        top: `${v * 100}%`,
+                        transform: "translate(-50%, -50%)",
+                        borderColor: info.color,
+                      }}
+                      className={`absolute w-7 h-7 rounded-full border-2 flex items-center justify-center font-mono font-bold text-[10px] text-white cursor-pointer transition-transform ${
+                        isActive ? "scale-125 ring-2 ring-white/70" : "hover:scale-110"
+                      }`}
+                    >
+                      <div
+                        className="w-full h-full rounded-full flex items-center justify-center"
+                        style={{ backgroundColor: `${info.color}cc` }}
+                      >
+                        {idx + 1}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
 
-            {/* Point Legend & Coordinate Details */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-2">
+            {/* Point Legend */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {pointLabels.map((p, i) => (
-                <div
+                <button
+                  type="button"
                   key={i}
                   onClick={() => setActivePointIdx(activePointIdx === i ? null : i)}
-                  className={`p-2 rounded-lg border text-xs cursor-pointer transition-colors ${
+                  className={`text-left p-2.5 rounded-[var(--r-control)] border text-xs cursor-pointer transition-colors ${
                     activePointIdx === i
-                      ? "bg-slate-800 border-white/40 text-white"
-                      : "bg-slate-900/60 border-slate-800 text-slate-300 hover:border-slate-700"
+                      ? "bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--ink-strong)]"
+                      : "bg-[var(--bg-surface)] border-[var(--line)] text-[var(--ink)] hover:border-[var(--line-strong)]"
                   }`}
                 >
                   <div className="flex items-center gap-1.5 font-mono font-bold">
-                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: p.color }} />
-                    <span>{p.label}</span>
+                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: p.color }} />
+                    <span className="truncate">{p.label}</span>
                   </div>
-                  <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                  <div className="text-[11px] font-mono text-[var(--ink-muted)] mt-0.5">
                     {points[i]
                       ? `[${Math.round(points[i][0] * 100)}%, ${Math.round(points[i][1] * 100)}%]`
                       : "Not set"}
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           </div>
 
-          {/* Right: Calibration Settings & Geometry Presets (4 Cols) */}
-          <div className="lg:col-span-4 flex flex-col justify-between space-y-4">
+          {/* Right: Calibration Settings & Geometry Presets */}
+          <div className="lg:col-span-4 flex flex-col justify-between gap-4">
             <div className="space-y-4">
-              {/* Camera Selection */}
               <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1 font-mono">
+                <label className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
                   Select Camera Feed
                 </label>
                 <select
                   value={selectedCameraId}
                   onChange={(e) => setSelectedCameraId(e.target.value)}
-                  className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-200 focus:border-emerald-500 focus:outline-none font-mono cursor-pointer"
+                  className="ui-select w-full font-mono cursor-pointer"
                 >
                   {cameras.map((c: Camera) => (
                     <option key={c.id} value={c.id}>
@@ -367,9 +386,8 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
                 </select>
               </div>
 
-              {/* Ground Geometry Preset */}
               <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1 font-mono">
+                <label className="block text-xs font-semibold text-[var(--ink-strong)] mb-1.5">
                   Ground Plane Geometry Preset
                 </label>
                 <div className="space-y-1.5">
@@ -378,14 +396,14 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
                       key={pr.id}
                       type="button"
                       onClick={() => setPresetId(pr.id)}
-                      className={`w-full text-left px-3 py-2 rounded-xl text-xs font-mono border transition-all cursor-pointer ${
+                      className={`w-full text-left px-3 py-2 rounded-[var(--r-control)] text-xs font-mono border transition-colors cursor-pointer ${
                         presetId === pr.id
-                          ? "bg-emerald-950/60 border-emerald-500 text-emerald-300 shadow-xs"
-                          : "bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-700"
+                          ? "bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--ink-strong)]"
+                          : "bg-[var(--bg-surface)] border-[var(--line)] text-[var(--ink-muted)] hover:border-[var(--line-strong)]"
                       }`}
                     >
-                      <div className="font-bold">{pr.name}</div>
-                      <div className="text-[10px] text-slate-500">
+                      <div className="font-bold text-[var(--ink-strong)]">{pr.name}</div>
+                      <div className="text-[11px] text-[var(--ink-muted)]">
                         {pr.width}m width × {pr.depth}m range from {pr.near}m
                       </div>
                     </button>
@@ -393,62 +411,60 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
                   <button
                     type="button"
                     onClick={() => setPresetId("custom")}
-                    className={`w-full text-left px-3 py-2 rounded-xl text-xs font-mono border transition-all cursor-pointer ${
+                    className={`w-full text-left px-3 py-2 rounded-[var(--r-control)] text-xs font-mono border transition-colors cursor-pointer ${
                       presetId === "custom"
-                        ? "bg-emerald-950/60 border-emerald-500 text-emerald-300 shadow-xs"
-                        : "bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-700"
+                        ? "bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--ink-strong)]"
+                        : "bg-[var(--bg-surface)] border-[var(--line)] text-[var(--ink-muted)] hover:border-[var(--line-strong)]"
                     }`}
                   >
-                    <div className="font-bold">Custom Dimensions</div>
-                    <div className="text-[10px] text-slate-500">Specify custom metric width & depth</div>
+                    <div className="font-bold text-[var(--ink-strong)]">Custom Dimensions</div>
+                    <div className="text-[11px] text-[var(--ink-muted)]">Specify custom metric width & depth</div>
                   </button>
                 </div>
               </div>
 
-              {/* Custom Dimensions Input if selected */}
               {presetId === "custom" && (
-                <div className="grid grid-cols-3 gap-2 p-3 bg-slate-900/80 border border-slate-800 rounded-xl">
+                <div className="ui-well grid grid-cols-3 gap-2 p-3">
                   <div>
-                    <label className="text-[10px] font-mono text-slate-400 block mb-1">Width (m)</label>
+                    <label className="text-[11px] font-mono text-[var(--ink-muted)] block mb-1">Width (m)</label>
                     <input
                       type="number"
                       step="0.5"
                       min="1"
                       value={customWidth}
                       onChange={(e) => setCustomWidth(parseFloat(e.target.value) || 1)}
-                      className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs font-mono"
+                      className="ui-input font-mono px-2 py-1"
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] font-mono text-slate-400 block mb-1">Depth (m)</label>
+                    <label className="text-[11px] font-mono text-[var(--ink-muted)] block mb-1">Depth (m)</label>
                     <input
                       type="number"
                       step="1"
                       min="1"
                       value={customDepth}
                       onChange={(e) => setCustomDepth(parseFloat(e.target.value) || 5)}
-                      className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs font-mono"
+                      className="ui-input font-mono px-2 py-1"
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] font-mono text-slate-400 block mb-1">Near (m)</label>
+                    <label className="text-[11px] font-mono text-[var(--ink-muted)] block mb-1">Near (m)</label>
                     <input
                       type="number"
                       step="1"
                       min="0"
                       value={customNear}
                       onChange={(e) => setCustomNear(parseFloat(e.target.value) || 0)}
-                      className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs font-mono"
+                      className="ui-input font-mono px-2 py-1"
                     />
                   </div>
                 </div>
               )}
 
-              {/* Camera Heading / Azimuth */}
               <div>
-                <div className="flex items-center justify-between text-xs font-semibold text-slate-300 mb-1 font-mono">
+                <div className="flex items-center justify-between text-xs font-semibold text-[var(--ink-strong)] mb-1">
                   <span>Camera Optical Heading (Azimuth)</span>
-                  <span className="text-emerald-400">{azimuthDeg}°</span>
+                  <span className="font-mono text-[var(--accent)]">{azimuthDeg}°</span>
                 </div>
                 <input
                   type="range"
@@ -456,9 +472,9 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
                   max="359"
                   value={azimuthDeg}
                   onChange={(e) => setAzimuthDeg(parseInt(e.target.value))}
-                  className="w-full accent-emerald-500 cursor-pointer"
+                  className="w-full cursor-pointer"
                 />
-                <div className="flex justify-between text-[10px] font-mono text-slate-500">
+                <div className="flex justify-between text-[11px] font-mono text-[var(--ink-muted)]">
                   <span>0° (N)</span>
                   <span>90° (E)</span>
                   <span>180° (S)</span>
@@ -467,13 +483,12 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
               </div>
             </div>
 
-            {/* Actions */}
-            <div className="space-y-2 pt-4 border-t border-slate-800">
+            <div className="space-y-2 pt-3 border-t border-[var(--line)]">
               <button
                 type="button"
                 onClick={handleSaveCalibration}
                 disabled={saving || points.length < 4}
-                className="w-full flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 active:scale-[0.98] text-slate-950 font-mono font-bold text-xs py-2.5 px-4 shadow-lg shadow-emerald-500/20 disabled:opacity-50 transition-all cursor-pointer"
+                className="ui-btn-primary w-full"
               >
                 <CrosshairIcon className="w-4 h-4" />
                 <span>{saving ? "Computing Matrix..." : "Apply & Save Calibration"}</span>
@@ -489,7 +504,7 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
                   ]);
                   setActivePointIdx(null);
                 }}
-                className="w-full rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white font-mono text-xs py-2 transition-colors cursor-pointer"
+                className="ui-btn w-full"
               >
                 Reset Default Points
               </button>
@@ -497,6 +512,6 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
           </div>
         </div>
       </div>
-    </div>
+    </ModalShell>
   );
 });

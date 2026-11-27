@@ -36,7 +36,12 @@ class HomographyProjector:
         self.max_range_m = max_range_m
 
         if homography_matrix is not None:
-            self.H: np.ndarray | None = np.array(homography_matrix, dtype=np.float64)
+            h_arr = np.array(homography_matrix, dtype=np.float64)
+            if h_arr.shape != (3, 3) or not np.all(np.isfinite(h_arr)):
+                raise ValueError("Homography matrix must be a finite 3x3 array")
+            if abs(float(np.linalg.det(h_arr))) <= 1e-9:
+                raise ValueError("Homography matrix is singular")
+            self.H: np.ndarray | None = h_arr
         else:
             self.H = None
 
@@ -49,11 +54,19 @@ class HomographyProjector:
         azimuth_deg: float = 0.0,
     ) -> HomographyProjector:
         """Compute homography matrix from 4 image points [u, v] to ground points [X, Y] in meters."""
-        if len(image_points) < 4 or len(ground_points) < 4:
+        if len(image_points) != len(ground_points):
+            raise ValueError("image_points and ground_points must have the same length")
+        if len(image_points) < 4:
             raise ValueError("At least 4 correspondence points are required for planar homography")
 
         src = np.array(image_points, dtype=np.float32)
         dst = np.array(ground_points, dtype=np.float32)
+        if (
+            src.shape[1:] != (2,)
+            or dst.shape[1:] != (2,)
+            or not (np.all(np.isfinite(src)) and np.all(np.isfinite(dst)))
+        ):
+            raise ValueError("Calibration points must be finite 2D coordinates")
         # Task 5 (RANSAC-side): robust estimation over all 4-8 correspondences.
         # With exactly 4 points RANSAC coincides with the direct solution.
         h_matrix, mask = cv2.findHomography(src, dst, cv2.RANSAC, 5.0)
@@ -66,9 +79,13 @@ class HomographyProjector:
 
     def project_footpoint(self, bbox_norm: tuple[float, float, float, float] | list[float]) -> dict[str, float]:
         """Project footpoint (bottom-center of bounding box) to ground (x_m, y_m, distance_m, bearing_deg)."""
+        if len(bbox_norm) < 4:
+            return {"x_m": 0.0, "y_m": 0.0, "distance_m": 0.0, "bearing_deg": 0.0}
         x1, y1, x2, y2 = bbox_norm[:4]
         u = float((x1 + x2) / 2.0)
         v = float(y2)  # Bottom of bounding box = ground contact point
+        if not (math.isfinite(u) and math.isfinite(v)):
+            return {"x_m": 0.0, "y_m": 0.0, "distance_m": 0.0, "bearing_deg": 0.0}
 
         if self.H is not None:
             # Planar homography projection: [X, Y, W]^T = H * [u, v, 1]^T
@@ -76,14 +93,15 @@ class HomographyProjector:
             projected = cv2.perspectiveTransform(pt, self.H)
             gx = float(projected[0][0][0])
             gy = float(projected[0][0][1])
-            dist = float(math.hypot(gx, gy))
-            bearing = float((math.degrees(math.atan2(gx, gy)) + 360.0) % 360.0)
-            return {
-                "x_m": round(gx, 2),
-                "y_m": round(gy, 2),
-                "distance_m": round(dist, 2),
-                "bearing_deg": round(bearing, 1),
-            }
+            if math.isfinite(gx) and math.isfinite(gy):
+                dist = float(math.hypot(gx, gy))
+                bearing = float((math.degrees(math.atan2(gx, gy)) + 360.0) % 360.0)
+                return {
+                    "x_m": round(gx, 2),
+                    "y_m": round(gy, 2),
+                    "distance_m": round(dist, 2),
+                    "bearing_deg": round(bearing, 1),
+                }
 
         # Fallback perspective ground-plane projection
         # Azimuth angle relative to camera optical axis
@@ -93,7 +111,7 @@ class HomographyProjector:
         # Vertical angle calculation
         vfov_deg = self.fov_deg * 9.0 / 16.0
         pitch_offset = (v - 0.5) * vfov_deg
-        effective_pitch_deg = max(3.0, self.camera_pitch_deg + pitch_offset)
+        effective_pitch_deg = min(89.0, max(3.0, self.camera_pitch_deg + pitch_offset))
         effective_pitch_rad = math.radians(effective_pitch_deg)
 
         # Ground distance r = height / tan(pitch)
@@ -125,6 +143,11 @@ def get_camera_projector(camera_id: str, azimuth_deg: float = 0.0) -> Homography
 def set_camera_projector(projector: HomographyProjector) -> None:
     with _HOMOGRAPHY_LOCK:
         _CAMERA_HOMOGRAPHY[projector.camera_id] = projector
+
+
+def clear_camera_projector(camera_id: str) -> None:
+    with _HOMOGRAPHY_LOCK:
+        _CAMERA_HOMOGRAPHY.pop(camera_id, None)
 
 
 def compute_radar_blips(

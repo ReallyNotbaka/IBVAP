@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { deleteCameraFence, setCameraFence, useCameras, useWatchlist, useEvents } from "../lib/api";
@@ -101,9 +102,9 @@ export const Cockpit = memo(function Cockpit({
 }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const { data: cameras = [] } = useCameras();
+  const { data: cameras = [], isFetched: camerasFetched } = useCameras();
   const { data: suspects = [] } = useWatchlist();
-  const { data: events = [] } = useEvents(25);
+  const { data: events = [], isFetched: eventsFetched } = useEvents(25);
 
   const [solo, setSolo] = useState<string | null>(null);
   const [selectedCameraId, setSelectedCameraId] = useState<string | null>(null);
@@ -119,6 +120,7 @@ export const Cockpit = memo(function Cockpit({
   const [drawingFenceFor, setDrawingFenceFor] = useState<string | null>(null);
   const [showFence, setShowFence] = useState(false);
   const [fenceSaveState, setFenceSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [fenceDeleteError, setFenceDeleteError] = useState("");
 
   const [radarOpen, setRadarOpen] = useState(false);
   const [sitrepOpen, setSitrepOpen] = useState(false);
@@ -146,24 +148,45 @@ export const Cockpit = memo(function Cockpit({
     [suspectList],
   );
 
-  const lastAlertIdRef = useRef<string | null>(null);
+  const seenAlertIdsRef = useRef<Set<string>>(new Set());
+  const seededAlertsRef = useRef(false);
   useEffect(() => {
+    if (!eventsFetched) return;
+    if (!seededAlertsRef.current) {
+      seenAlertIdsRef.current = new Set(events.map((ev) => ev.id));
+      seededAlertsRef.current = true;
+      return;
+    }
     if (events.length > 0) {
       const latest = events[0];
-      if (lastAlertIdRef.current && latest.id !== lastAlertIdRef.current) {
+      if (!seenAlertIdsRef.current.has(latest.id)) {
         const threat = (latest.explanation?.threat_level || latest.explanation?.tier || "LOW").toUpperCase();
         if (
           threat === "CRITICAL" ||
+          threat === "RED" ||
           threat === "HIGH" ||
           latest.event_type.includes("watchlist") ||
           latest.event_type.includes("intrusion")
         ) {
-          playTacticalAlert(threat === "CRITICAL" ? "CRITICAL" : "HIGH");
+          playTacticalAlert(threat === "CRITICAL" || threat === "RED" ? "CRITICAL" : "HIGH");
         }
       }
-      lastAlertIdRef.current = latest.id;
+      seenAlertIdsRef.current = new Set(events.map((ev) => ev.id));
     }
-  }, [events]);
+  }, [events, eventsFetched]);
+
+  useEffect(() => {
+    if (!camerasFetched) return;
+    if (solo && !cameras.some((c) => c.id === solo)) {
+      setSolo(null);
+    }
+    if (selectedCameraId && !cameras.some((c) => c.id === selectedCameraId)) {
+      setSelectedCameraId(null);
+    }
+    if (drawingFenceFor && !cameras.some((c) => c.id === drawingFenceFor)) {
+      setDrawingFenceFor(null);
+    }
+  }, [cameras, camerasFetched, solo, selectedCameraId, drawingFenceFor]);
 
   const handleSoloToggle = useCallback((id: string) => {
     setSolo((prev) => (prev === id ? null : id));
@@ -237,6 +260,15 @@ export const Cockpit = memo(function Cockpit({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [drawingFenceFor]);
 
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const handleDrawerEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDrawerOpen(false);
+    };
+    window.addEventListener("keydown", handleDrawerEscape);
+    return () => window.removeEventListener("keydown", handleDrawerEscape);
+  }, [drawerOpen]);
+
   const activeFenceCamera = useMemo(
     () =>
       soloCamera ??
@@ -282,28 +314,29 @@ export const Cockpit = memo(function Cockpit({
             ))}
           </div>
 
-          {/* Under-Video Action Bar (YouTube Action Row) */}
+          {/* Under-Video Action Bar */}
           {n > 0 && (
-            <div className="control-pill-bar panel w-full flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-              {/* Left: Camera Info, Fence Controls & Tactical Modals */}
+            <div className="control-pill-bar">
+              {/* Left: Active Sensor, Fence Controls & Tactical Views */}
               <div className="flex items-center gap-1.5 flex-wrap">
                 {soloCamera ? (
                   <button
+                    type="button"
                     onClick={handleExitSolo}
-                    className="btn-instrument"
+                    className="ui-btn ui-btn-compact"
                     title="Exit Theater Solo Mode"
                   >
                     <CompressIcon className="w-3.5 h-3.5" />
                     <span>Exit Solo ({soloCamera.name})</span>
                   </button>
                 ) : (
-                  <span className="inline-flex items-center gap-2 px-2 py-1 text-xs font-semibold text-slate-800 dark:text-slate-200">
-                    <span className="h-2 w-2 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.7)]" />
+                  <span className="inline-flex items-center gap-2 px-2 py-1 text-xs font-semibold text-[var(--ink-strong)]">
+                    <span className="h-2 w-2 rounded-full bg-[var(--ok)]" />
                     <span>{activeFenceCamera?.name || `${n} Active`}</span>
                   </span>
                 )}
 
-                <div className="h-4 w-px bg-slate-200 dark:bg-white/10 mx-1" />
+                <div className="h-4 w-px bg-[var(--line)] mx-1" />
 
                 {activeFenceCamera && (
                   <>
@@ -311,7 +344,7 @@ export const Cockpit = memo(function Cockpit({
                       <button
                         type="button"
                         onClick={handleToggleShowFence}
-                        className={showFence ? "btn-instrument-active" : "btn-instrument"}
+                        className={showFence ? "ui-btn-active ui-btn-compact" : "ui-btn ui-btn-compact"}
                       >
                         {showFence ? "Hide fence" : "Show fence"}
                       </button>
@@ -336,7 +369,11 @@ export const Cockpit = memo(function Cockpit({
                           }));
                         }
                       }}
-                      className={drawingFenceFor === activeFenceCamera.id ? "btn-instrument-active" : "btn-instrument"}
+                      className={
+                        drawingFenceFor === activeFenceCamera.id
+                          ? "ui-btn-active ui-btn-compact"
+                          : "ui-btn ui-btn-compact"
+                      }
                     >
                       {drawingFenceFor === activeFenceCamera.id
                         ? "Cancel drawing"
@@ -347,7 +384,7 @@ export const Cockpit = memo(function Cockpit({
 
                     {drawingFenceFor === activeFenceCamera.id && (
                       <>
-                        <span className="text-[11px] font-mono font-semibold px-2.5 py-1 rounded-md bg-indigo-500/15 text-indigo-400 border border-indigo-500/30">
+                        <span className="ui-badge ui-badge-accent">
                           {fencePoints[activeFenceCamera.id]?.length ?? 0} pts
                           {(fencePoints[activeFenceCamera.id]?.length ?? 0) === 2
                             ? " (Line Tripwire)"
@@ -365,7 +402,7 @@ export const Cockpit = memo(function Cockpit({
                             });
                           }}
                           disabled={(fencePoints[activeFenceCamera.id]?.length ?? 0) === 0}
-                          className="btn-instrument"
+                          className="ui-btn ui-btn-compact"
                         >
                           Undo point
                         </button>
@@ -376,7 +413,7 @@ export const Cockpit = memo(function Cockpit({
                             setFencePoints((prev) => ({ ...prev, [activeFenceCamera.id]: [] }));
                           }}
                           disabled={(fencePoints[activeFenceCamera.id]?.length ?? 0) === 0}
-                          className="btn-instrument"
+                          className="ui-btn ui-btn-compact"
                         >
                           Clear points
                         </button>
@@ -404,14 +441,14 @@ export const Cockpit = memo(function Cockpit({
                               }
                             }}
                             disabled={fenceSaveState === "saving"}
-                            className="btn-primary-cobalt"
+                            className="ui-btn-primary ui-btn-compact"
                           >
                             {fenceSaveState === "saving"
                               ? "Saving..."
                               : fenceSaveState === "error"
                               ? "Retry save"
                               : fenceSaveState === "saved"
-                              ? "Saved!"
+                              ? "Saved"
                               : (fencePoints[activeFenceCamera.id]?.length ?? 0) === 2
                               ? "Save line fence"
                               : "Save polygon fence"}
@@ -424,6 +461,7 @@ export const Cockpit = memo(function Cockpit({
                       <button
                         type="button"
                         onClick={async () => {
+                          setFenceDeleteError("");
                           try {
                             await deleteCameraFence(activeFenceCamera.id);
                             setFencePoints((prev) => {
@@ -432,123 +470,131 @@ export const Cockpit = memo(function Cockpit({
                               return next;
                             });
                             await qc.invalidateQueries({ queryKey: ["cameras"] });
-                          } catch {
-                            // ignore
+                          } catch (err) {
+                            setFenceDeleteError(
+                              err instanceof Error && err.message
+                                ? err.message
+                                : "Could not delete fence.",
+                            );
                           }
                         }}
-                        className="btn-instrument !text-rose-400 hover:!border-rose-500/40"
+                        className="ui-btn-danger ui-btn-compact"
                       >
                         Delete fence
                       </button>
                     )}
+                    {fenceDeleteError && (
+                      <span role="alert" className="text-[11px] font-medium text-[var(--signal)]">
+                        {fenceDeleteError}
+                      </span>
+                    )}
                   </>
                 )}
 
-                <div className="h-4 w-px bg-slate-200 dark:bg-white/10 mx-1" />
+                <div className="h-4 w-px bg-[var(--line)] mx-1" />
 
                 <button
                   type="button"
                   onClick={() => setRadarOpen(true)}
-                  className="btn-instrument"
+                  className="ui-btn ui-btn-compact"
                 >
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--ok)]" />
                   <span>BEV Radar</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setSitrepOpen(true)}
-                  className="btn-instrument"
+                  className="ui-btn ui-btn-compact"
                 >
-                  <span className="h-1.5 w-1.5 rounded-full bg-indigo-400" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
                   <span>Military SITREP</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setDossierOpen(true)}
-                  className="btn-instrument"
+                  className="ui-btn ui-btn-compact"
                 >
-                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--warn)]" />
                   <span>Target Dossier</span>
                 </button>
               </div>
 
               {/* Right: Overlay Presets & Layer Toggles */}
               <div className="flex items-center gap-1.5 flex-wrap">
-                <div className="inline-flex items-center gap-1 bg-slate-100 dark:bg-slate-950/70 p-1 rounded-lg border border-slate-200/80 dark:border-white/[0.08]">
+                <div className="ui-segment">
                   <button
+                    type="button"
                     onClick={() => setPreset("clean")}
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-all cursor-pointer ${
-                      preset === "clean"
-                        ? "bg-indigo-600 text-white shadow-xs font-semibold"
-                        : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-                    }`}
+                    className={`ui-segment-btn ${preset === "clean" ? "active-accent" : ""}`}
                   >
                     Clean
                   </button>
                   <button
+                    type="button"
                     onClick={() => setPreset("all")}
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-all cursor-pointer ${
-                      preset === "all"
-                        ? "bg-indigo-600 text-white shadow-xs font-semibold"
-                        : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-                    }`}
+                    className={`ui-segment-btn ${preset === "all" ? "active-accent" : ""}`}
                   >
                     All Data
                   </button>
                   <button
+                    type="button"
                     onClick={() => setPreset("alerts")}
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-all cursor-pointer ${
-                      preset === "alerts"
-                        ? "bg-rose-600 text-white shadow-xs font-semibold"
-                        : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-                    }`}
+                    className={`ui-segment-btn ${preset === "alerts" ? "active-signal" : ""}`}
                   >
                     Alerts Only
                   </button>
                 </div>
 
                 <button
+                  type="button"
                   onClick={() => setShowPeople((v) => !v)}
-                  className={showPeople ? "btn-instrument-active" : "btn-instrument opacity-65"}
+                  aria-pressed={showPeople}
+                  className={showPeople ? "ui-btn-active ui-btn-compact" : "ui-btn ui-btn-compact"}
                 >
                   <UserIcon className="w-3.5 h-3.5" />
                   <span>People</span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => setShowFaces((v) => !v)}
-                  className={showFaces ? "btn-instrument-active" : "btn-instrument opacity-65"}
+                  aria-pressed={showFaces}
+                  className={showFaces ? "ui-btn-active ui-btn-compact" : "ui-btn ui-btn-compact"}
                 >
                   <FaceIcon className="w-3.5 h-3.5" />
                   <span>Faces</span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => setShowLabels((v) => !v)}
-                  className={showLabels ? "btn-instrument-active" : "btn-instrument opacity-65"}
+                  aria-pressed={showLabels}
+                  className={showLabels ? "ui-btn-active ui-btn-compact" : "ui-btn ui-btn-compact"}
                 >
                   <TagIcon className="w-3.5 h-3.5" />
                   <span>Labels</span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => setShowConfidence((v) => !v)}
-                  className={showConfidence ? "btn-instrument-active" : "btn-instrument opacity-65"}
+                  aria-pressed={showConfidence}
+                  className={showConfidence ? "ui-btn-active ui-btn-compact" : "ui-btn ui-btn-compact"}
                 >
                   <PercentIcon className="w-3 h-3" />
                   <span>Conf</span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={handleToggleDrawer}
-                  className={drawerOpen ? "btn-instrument-active" : "btn-instrument"}
+                  aria-expanded={drawerOpen}
+                  className={drawerOpen ? "ui-btn-active ui-btn-compact" : "ui-btn ui-btn-compact"}
                 >
                   <BellIcon className="w-3.5 h-3.5" />
                   <span>Alerts</span>
                   {alertCount > 0 && (
-                    <span className="rounded px-1.5 py-0.2 text-[10px] font-mono font-bold bg-rose-500/20 text-rose-400 border border-rose-500/30">
-                      {alertCount}
-                    </span>
+                    <span className="ui-badge ui-badge-signal">{alertCount}</span>
                   )}
                 </button>
               </div>
@@ -556,7 +602,7 @@ export const Cockpit = memo(function Cockpit({
           )}
         </div>
 
-        {/* Right Column: Full-Height Edge-to-Edge Sidebar */}
+        {/* Right Column: Edge-to-Edge Sidebar */}
         {!soloCamera && (
           <aside className="gg-sidebar-pane">
             <AlertRail limit={10} />
@@ -565,152 +611,163 @@ export const Cockpit = memo(function Cockpit({
         )}
       </div>
 
-      {/* Slide-Over Drawer (Preserved for E2E & Full Watchlist Sightings View) */}
-      {drawerOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex justify-end modal-backdrop-animate"
-          onClick={handleCloseDrawer}
-        >
+      {/* Slide-Over Alerts & Watchlist Drawer (portaled cleanly above Topbar) */}
+      {drawerOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
           <div
-            className="drawer-slide-animate w-full max-w-md h-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-white/10 shadow-2xl flex flex-col p-5 text-slate-900 dark:text-slate-100 overflow-y-auto"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-50 bg-[var(--backdrop)] flex justify-end modal-backdrop-animate"
+            onClick={handleCloseDrawer}
           >
-            <div className="flex items-center justify-between pb-3.5 border-b border-slate-100 dark:border-white/10">
-              <div className="flex items-center gap-2">
-                <BellIcon className="w-4 h-4 text-slate-500" />
-                <div>
-                  <h2 className="text-sm font-semibold">Alerts &amp; Watchlist</h2>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Recent perimeter activity
-                  </p>
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="alerts-drawer-title"
+              className="drawer-slide-animate w-full max-w-md h-full flex flex-col p-5 overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between pb-3.5 border-b border-[var(--line)]">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-[var(--r-control)] border border-[var(--signal-border)] bg-[var(--signal-soft)] text-[var(--signal)]">
+                    <BellIcon className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h2 id="alerts-drawer-title" className="text-sm font-bold text-[var(--ink-strong)]">
+                      Alerts &amp; Watchlist
+                    </h2>
+                    <p className="text-xs text-[var(--ink-muted)]">
+                      Recent perimeter activity
+                    </p>
+                  </div>
                 </div>
-              </div>
-              <button
-                onClick={() => setDrawerOpen(false)}
-                aria-label="Close"
-                className="h-7 w-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
-              >
-                <CloseIcon className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <div className="mt-4 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                  Watchlist Matches ({suspectSightings.length})
-                </span>
-                {onOpenWatchlist && (
-                  <button
-                    onClick={() => {
-                      setDrawerOpen(false);
-                      onOpenWatchlist();
-                    }}
-                    className="text-xs text-slate-800 dark:text-slate-200 hover:underline font-medium cursor-pointer"
-                  >
-                    Manage Watchlist
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(false)}
+                  aria-label="Close"
+                  className="ui-btn ui-btn-ghost ui-btn-compact ui-btn-icon"
+                >
+                  <CloseIcon className="w-4 h-4" />
+                </button>
               </div>
 
-              {suspectSightings.length === 0 ? (
-                <div className="rounded-xl border border-slate-100 dark:border-white/10 bg-slate-50 dark:bg-slate-950/40 p-4 text-center text-xs text-slate-400">
-                  No watchlist matches recorded yet
+              <div className="mt-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[var(--ink-muted)]">
+                    Watchlist Matches ({suspectSightings.length})
+                  </span>
+                  {onOpenWatchlist && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDrawerOpen(false);
+                        onOpenWatchlist();
+                      }}
+                      className="text-xs text-[var(--accent)] hover:underline font-semibold cursor-pointer"
+                    >
+                      Manage Watchlist
+                    </button>
+                  )}
                 </div>
-              ) : (
-                suspectSightings.map((s) => (
-                  <div
-                    key={s.id}
-                    className="flex items-center justify-between rounded-xl border border-rose-200/60 dark:border-rose-900/40 bg-rose-50/40 dark:bg-rose-950/20 p-3"
-                  >
-                    <div className="flex items-center gap-3">
-                      {s.thumbnail_b64 ? (
-                        <img
-                          src={`data:image/jpeg;base64,${s.thumbnail_b64}`}
-                          alt={s.name}
-                          className="h-9 w-9 rounded-lg object-cover border border-rose-300 dark:border-rose-800"
-                        />
-                      ) : (
-                        <div className="h-9 w-9 rounded-lg bg-rose-100 dark:bg-rose-950 flex items-center justify-center text-rose-500">
-                          <UserIcon className="w-4 h-4" />
-                        </div>
-                      )}
-                      <div>
-                        <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                          {s.name}
-                        </div>
-                        <div className="text-[10px] text-rose-600 dark:text-rose-400 font-mono uppercase">
-                          {s.threat_level} | {s.sight_count} Sightings
+
+                {suspectSightings.length === 0 ? (
+                  <div className="ui-well p-4 text-center text-xs text-[var(--ink-subtle)]">
+                    No watchlist matches recorded yet
+                  </div>
+                ) : (
+                  suspectSightings.map((s) => (
+                    <div
+                      key={s.id}
+                      className="flex items-center justify-between rounded-[var(--r-control)] border border-[var(--signal-border)] bg-[var(--signal-soft)] p-3"
+                    >
+                      <div className="flex items-center gap-3">
+                        {s.thumbnail_b64 ? (
+                          <img
+                            src={`data:image/jpeg;base64,${s.thumbnail_b64}`}
+                            alt={s.name}
+                            className="h-9 w-9 rounded-[var(--r-badge)] object-cover border border-[var(--signal-border)]"
+                          />
+                        ) : (
+                          <div className="h-9 w-9 rounded-[var(--r-badge)] bg-[var(--bg-elevated)] border border-[var(--signal-border)] flex items-center justify-center text-[var(--signal)]">
+                            <UserIcon className="w-4 h-4" />
+                          </div>
+                        )}
+                        <div>
+                          <div className="text-xs font-bold text-[var(--ink-strong)]">
+                            {s.name}
+                          </div>
+                          <div className="text-[11px] text-[var(--signal)] font-mono uppercase">
+                            {s.threat_level} | {s.sight_count} Sightings
+                          </div>
                         </div>
                       </div>
                     </div>
-                  </div>
-                ))
-              )}
-            </div>
-
-            <div className="mt-5 space-y-2.5 flex-1">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                  Perimeter Events ({eventList.length})
-                </span>
+                  ))
+                )}
               </div>
 
-              {eventList.length === 0 ? (
-                <div className="rounded-xl border border-slate-100 dark:border-white/10 bg-slate-50 dark:bg-slate-950/40 p-4 text-center text-xs text-slate-400">
-                  No recent events
+              <div className="mt-5 space-y-2.5 flex-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[var(--ink-muted)]">
+                    Perimeter Events ({eventList.length})
+                  </span>
                 </div>
-              ) : (
-                <div className="space-y-1.5 max-h-[380px] overflow-y-auto pr-1">
-                  {eventList.map((ev) => {
-                    const isIntrusion = ev.event_type.toLowerCase().includes("intrusion");
-                    return (
-                      <div
-                        key={ev.id}
-                        className="flex items-center justify-between rounded-lg border border-slate-200/70 dark:border-white/10 bg-slate-50/70 dark:bg-slate-950/40 p-2.5 text-xs"
-                      >
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase ${
-                              isIntrusion
-                                ? "bg-rose-500/15 text-rose-600 dark:text-rose-300"
-                                : "bg-slate-200 dark:bg-white/10 text-slate-700 dark:text-slate-300"
-                            }`}
-                          >
-                            {ev.event_type.replace(/_/g, " ")}
-                          </span>
-                          <span className="text-[11px] text-slate-600 dark:text-slate-300">
-                            {ev.zone_id ? `Zone: ${ev.zone_id}` : "Camera FOV"}
-                          </span>
+
+                {eventList.length === 0 ? (
+                  <div className="ui-well p-4 text-center text-xs text-[var(--ink-subtle)]">
+                    No recent events
+                  </div>
+                ) : (
+                  <div className="space-y-1.5 max-h-[380px] overflow-y-auto pr-1">
+                    {eventList.map((ev) => {
+                      const isIntrusion = ev.event_type.toLowerCase().includes("intrusion");
+                      return (
+                        <div
+                          key={ev.id}
+                          className="flex items-center justify-between rounded-[var(--r-control)] border border-[var(--line)] bg-[var(--bg-surface)] p-2.5 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`ui-badge uppercase ${
+                                isIntrusion ? "ui-badge-signal" : ""
+                              }`}
+                            >
+                              {ev.event_type.replace(/_/g, " ")}
+                            </span>
+                            <span className="text-xs text-[var(--ink-muted)] truncate">
+                              {ev.zone_id ? `Zone: ${ev.zone_id}` : "Camera FOV"}
+                            </span>
+                          </div>
+
+                          {ev.confidence !== undefined && (
+                            <span className="font-mono text-xs text-[var(--ink-subtle)]">
+                              {Math.round(ev.confidence * 100)}%
+                            </span>
+                          )}
                         </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
 
-                        {ev.confidence !== undefined && (
-                          <span className="font-mono text-[10px] text-slate-400">
-                            {Math.round(ev.confidence * 100)}%
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+              <div className="pt-3.5 mt-4 border-t border-[var(--line)]">
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(false)}
+                  className="ui-btn w-full"
+                >
+                  Close Drawer
+                </button>
+              </div>
             </div>
-
-            <div className="pt-3 mt-auto border-t border-slate-100 dark:border-white/10">
-              <button
-                onClick={() => setDrawerOpen(false)}
-                className="w-full py-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer"
-              >
-                Close Drawer
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
 
       <TacticalRadarModal
         isOpen={radarOpen}
         onClose={() => setRadarOpen(false)}
-        initialCameraId={selectedCameraId ?? solo ?? cameras[0]?.id}
+        initialCameraId={solo ?? selectedCameraId ?? cameras[0]?.id}
       />
       <MilitarySitrepModal isOpen={sitrepOpen} onClose={() => setSitrepOpen(false)} />
       <TargetDossierModal isOpen={dossierOpen} onClose={() => setDossierOpen(false)} />

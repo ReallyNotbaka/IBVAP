@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import httpx
 import structlog
@@ -70,7 +70,7 @@ class MediaGatewayClient:
         """Get details for a specific configured path."""
         try:
             client = await self._get_client()
-            resp = await client.get(f"/v3/paths/get/{name}")
+            resp = await client.get(f"/v3/paths/get/{quote(name, safe='')}")
             if resp.status_code == 200:
                 data = resp.json()
                 if isinstance(data, dict):
@@ -84,7 +84,7 @@ class MediaGatewayClient:
         """Add or configure a stream path in MediaMTX."""
         try:
             client = await self._get_client()
-            resp = await client.post(f"/v3/config/paths/add/{name}", json={"source": source})
+            resp = await client.post(f"/v3/config/paths/add/{quote(name, safe='')}", json={"source": source})
             return resp.status_code in (200, 201)
         except Exception as exc:
             logger.warning("Failed to add MediaMTX path", name=name, source=source, error=str(exc))
@@ -94,7 +94,7 @@ class MediaGatewayClient:
         """Remove a stream path configuration from MediaMTX."""
         try:
             client = await self._get_client()
-            resp = await client.post(f"/v3/config/paths/delete/{name}")
+            resp = await client.post(f"/v3/config/paths/delete/{quote(name, safe='')}")
             return resp.status_code in (200, 201, 204)
         except Exception as exc:
             logger.warning("Failed to remove MediaMTX path", name=name, error=str(exc))

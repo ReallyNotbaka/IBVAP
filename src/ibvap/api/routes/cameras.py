@@ -74,20 +74,13 @@ from ibvap.services.stream_worker import (
     _notify_stream_subscribers,  # noqa: F401
     _policy_from_request,
     _release_pipeline,  # noqa: F401
+    _restart_camera_worker,
     _start_camera_worker,
     _stop_worker,
 )
 
 router = APIRouter(prefix="/api/v1/cameras", tags=["cameras"])
 logger = structlog.get_logger(__name__)
-
-_BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
-
-
-def _track_task(task: asyncio.Task[Any]) -> asyncio.Task[Any]:
-    _BACKGROUND_TASKS.add(task)
-    task.add_done_callback(_BACKGROUND_TASKS.discard)
-    return task
 
 
 class CameraCreate(BaseModel):
@@ -417,7 +410,7 @@ async def create_camera(
         )
     if file_endpoint:
         endpoint_value = _resolve_jailed_file(req.endpoint)
-        if not endpoint_value.exists():
+        if not endpoint_value.is_file():
             raise HTTPException(
                 status_code=400, detail={"code": "missing_file", "message": "Local footage file not found"}
             )
@@ -488,11 +481,11 @@ async def create_camera(
             "fps": None,
         }
     if not is_synthetic:
-        _start_camera_worker(cam_id)
+        await asyncio.to_thread(_start_camera_worker, cam_id)
     try:
         from ibvap.services.persistence import save_camera_to_db
 
-        _track_task(asyncio.create_task(save_camera_to_db(data)))
+        await save_camera_to_db(dict(data))
     except Exception as e:
         logger.debug("save_camera_db_trigger_error", error=str(e))
     # Task 5: creates return 201 + Location of the new resource.
@@ -524,16 +517,16 @@ async def camera_stream(camera_id: str) -> StreamingResponse:
     if camera_id not in _CAMERAS:
         raise HTTPException(status_code=404, detail={"code": "camera_not_found", "message": "Camera not found"})
 
-    loop = asyncio.get_running_loop()
-    frame_event = asyncio.Event()
-    with _STREAM_SUBSCRIBERS_LOCK:
-        _STREAM_SUBSCRIBERS.setdefault(camera_id, set()).add((loop, frame_event))
-        _STREAM_CLIENT_COUNT[camera_id] = len(_STREAM_SUBSCRIBERS[camera_id])
-
-    if camera_id in _FRAMES:
-        frame_event.set()
-
     async def body():
+        loop = asyncio.get_running_loop()
+        frame_event = asyncio.Event()
+        with _STREAM_SUBSCRIBERS_LOCK:
+            _STREAM_SUBSCRIBERS.setdefault(camera_id, set()).add((loop, frame_event))
+            _STREAM_CLIENT_COUNT[camera_id] = len(_STREAM_SUBSCRIBERS[camera_id])
+
+        if camera_id in _FRAMES:
+            frame_event.set()
+
         last_version = -1
         try:
             while camera_id in _CAMERAS:
@@ -626,7 +619,7 @@ async def set_camera_fence(
         try:
             from ibvap.services.persistence import save_camera_to_db
 
-            _track_task(asyncio.create_task(save_camera_to_db(_CAMERAS[camera_id])))
+            await save_camera_to_db(dict(_CAMERAS[camera_id]))
         except Exception:
             pass
         return {k: v for k, v in _CAMERAS[camera_id].items() if not k.startswith("_")}
@@ -674,7 +667,7 @@ async def set_camera_fence(
     try:
         from ibvap.services.persistence import save_camera_to_db
 
-        _track_task(asyncio.create_task(save_camera_to_db(_CAMERAS[camera_id])))
+        await save_camera_to_db(dict(_CAMERAS[camera_id]))
     except Exception:
         pass
     return {k: v for k, v in _CAMERAS[camera_id].items() if not k.startswith("_")}
@@ -699,7 +692,7 @@ async def delete_camera_fence(camera_id: str, _auth: bool = Depends(require_api_
     try:
         from ibvap.services.persistence import save_camera_to_db
 
-        _track_task(asyncio.create_task(save_camera_to_db(_CAMERAS[camera_id])))
+        await save_camera_to_db(dict(_CAMERAS[camera_id]))
     except Exception:
         pass
     return {k: v for k, v in _CAMERAS[camera_id].items() if not k.startswith("_")}
@@ -764,6 +757,7 @@ async def playback_action(
                 "message": "Playback controls are only available for video footage",
             },
         )
+    stopped_camera: dict[str, Any] | None = None
     with _PLAYBACK_LOCK:
         playback = _PLAYBACK.setdefault(
             camera_id, {"state": "playing", "position_seconds": 0.0, "duration_seconds": None, "fps": None}
@@ -778,22 +772,26 @@ async def playback_action(
             playback["seek_to"] = 0.0
         else:
             playback["state"] = "stopped"
-            _CAMERAS[camera_id]["observed_state"] = "DISABLED"
-            _CAMERAS[camera_id]["desired_state"] = "DISABLED"
-            camera = _CAMERAS.pop(camera_id)
-            _STATE_MACHINES.pop(camera_id, None)
-            _HEALTH.pop(camera_id, None)
-            _FRAMES.pop(camera_id, None)
-            _FRAME_VERSIONS.pop(camera_id, None)
-            _OBSERVATIONS.pop(camera_id, None)
-            _PLAYBACK.pop(camera_id, None)
-            if camera.get("temporary") and camera.get("protocol") == "file":
-                _safe_unlink_inside_jail(str(camera["endpoint"]))
+            stopped_camera = _CAMERAS.pop(camera_id, None)
+            if stopped_camera is not None:
+                stopped_camera["observed_state"] = "DISABLED"
+                stopped_camera["desired_state"] = "DISABLED"
         state = dict(playback)
     if action == "stop":
-        _stop_worker(camera_id)
+        await asyncio.to_thread(_stop_worker, camera_id)
+        from ibvap.core.homography import clear_camera_projector
+
+        clear_camera_projector(camera_id)
+        _STATE_MACHINES.pop(camera_id, None)
+        _HEALTH.pop(camera_id, None)
+        _FRAMES.pop(camera_id, None)
+        _FRAME_VERSIONS.pop(camera_id, None)
+        _OBSERVATIONS.pop(camera_id, None)
+        _PLAYBACK.pop(camera_id, None)
         _ACTIVE_PIPELINES.pop(camera_id, None)
         _FRAME_CONDITIONS.pop(camera_id, None)
+        if stopped_camera and stopped_camera.get("temporary") and stopped_camera.get("protocol") == "file":
+            _safe_unlink_inside_jail(str(stopped_camera["endpoint"]))
         with _STREAM_SUBSCRIBERS_LOCK:
             subs = list(_STREAM_SUBSCRIBERS.pop(camera_id, set()))
             _STREAM_CLIENT_COUNT.pop(camera_id, None)
@@ -804,10 +802,10 @@ async def playback_action(
         try:
             from ibvap.services.persistence import delete_camera_from_db
 
-            _track_task(asyncio.create_task(delete_camera_from_db(camera_id)))
+            await delete_camera_from_db(camera_id)
         except Exception:
             pass
-    if action in {"pause", "resume", "restart"}:
+    elif action in {"pause", "resume", "restart"} and camera_id in _CAMERAS:
         _CAMERAS[camera_id]["observed_state"] = "PAUSED" if action == "pause" else "STREAMING"
     return state
 
@@ -831,7 +829,7 @@ async def test_saved(camera_id: str, _auth: bool = Depends(require_api_token)) -
     except Exception as e:
         logger.warning("test_saved_credential_decrypt_failed", camera_id=camera_id, error=str(e))
     req = CameraTestRequest(
-        endpoint=cam["endpoint"],
+        endpoint=str(cam.get("_raw_endpoint") or cam["endpoint"]),
         protocol=cam.get("protocol"),
         username=username,
         password=password,
@@ -847,7 +845,14 @@ async def enable_camera(camera_id: str, _auth: bool = Depends(require_api_token)
     if not cam:
         raise HTTPException(status_code=404, detail={"code": "camera_not_found", "message": "Camera not found"})
     sm = _STATE_MACHINES.get(camera_id)
-    if sm and sm.is_disabled():
+    if sm and sm.state in {
+        CameraState.DISABLED,
+        CameraState.FAILED,
+        CameraState.AUTH_FAILED,
+        CameraState.BLOCKED_BY_POLICY,
+        CameraState.UNREACHABLE,
+        CameraState.UNSUPPORTED_MEDIA,
+    }:
         sm.transition(CameraState.DRAFT, reason="enable", safe_message="Enabled")
         sm.transition(CameraState.VALIDATING, reason="enable", safe_message="Validating")
         sm.transition(CameraState.SAVING, reason="enable", safe_message="Saving")
@@ -857,11 +862,11 @@ async def enable_camera(camera_id: str, _auth: bool = Depends(require_api_token)
         cam["desired_state"] = "STREAMING"
     is_synthetic = bool(cam.get("endpoint", "").startswith("synthetic://"))
     if not is_synthetic:
-        _start_camera_worker(camera_id)
+        await asyncio.to_thread(_start_camera_worker, camera_id)
     try:
         from ibvap.services.persistence import save_camera_to_db
 
-        _track_task(asyncio.create_task(save_camera_to_db(cam)))
+        await save_camera_to_db(dict(cam))
     except Exception:
         pass
     return {k: v for k, v in cam.items() if not k.startswith("_")}
@@ -877,11 +882,11 @@ async def disable_camera(camera_id: str, _auth: bool = Depends(require_api_token
         sm.disable()
         cam["observed_state"] = sm.state.value
         cam["desired_state"] = "DISABLED"
-    _stop_worker(camera_id)
+    await asyncio.to_thread(_stop_worker, camera_id)
     try:
         from ibvap.services.persistence import save_camera_to_db
 
-        _track_task(asyncio.create_task(save_camera_to_db(cam)))
+        await save_camera_to_db(dict(cam))
     except Exception:
         pass
     return {k: v for k, v in cam.items() if not k.startswith("_")}
@@ -906,12 +911,11 @@ async def reconnect_camera(camera_id: str, _auth: bool = Depends(require_api_tok
             cam["observed_state"] = sm.state.value
         except ValueError as e:
             raise HTTPException(status_code=400, detail={"code": "invalid_transition", "message": str(e)}) from e
-    _stop_worker(camera_id)
-    _start_camera_worker(camera_id)
+    await asyncio.to_thread(_restart_camera_worker, camera_id)
     try:
         from ibvap.services.persistence import save_camera_to_db
 
-        _track_task(asyncio.create_task(save_camera_to_db(cam)))
+        await save_camera_to_db(dict(cam))
     except Exception:
         pass
     return {k: v for k, v in cam.items() if not k.startswith("_")}
@@ -919,10 +923,14 @@ async def reconnect_camera(camera_id: str, _auth: bool = Depends(require_api_tok
 
 @router.delete("/{camera_id}", response_model=dict[str, str])
 async def delete_camera(camera_id: str, _auth: bool = Depends(require_api_token)) -> dict[str, str]:
-    if camera_id not in _CAMERAS:
+    cam = _CAMERAS.pop(camera_id, None)
+    if cam is None:
         raise HTTPException(status_code=404, detail={"code": "camera_not_found", "message": "Camera not found"})
-    del _CAMERAS[camera_id]
-    _stop_worker(camera_id)
+    cam["desired_state"] = "DISABLED"
+    await asyncio.to_thread(_stop_worker, camera_id)
+    from ibvap.core.homography import clear_camera_projector
+
+    clear_camera_projector(camera_id)
     _STATE_MACHINES.pop(camera_id, None)
     _HEALTH.pop(camera_id, None)
     _FRAMES.pop(camera_id, None)
@@ -931,6 +939,8 @@ async def delete_camera(camera_id: str, _auth: bool = Depends(require_api_token)
     _OBSERVATIONS.pop(camera_id, None)
     _ACTIVE_PIPELINES.pop(camera_id, None)
     _PLAYBACK.pop(camera_id, None)
+    if cam.get("temporary") and cam.get("protocol") == "file":
+        _safe_unlink_inside_jail(str(cam["endpoint"]))
     with _STREAM_SUBSCRIBERS_LOCK:
         subs = list(_STREAM_SUBSCRIBERS.pop(camera_id, set()))
         _STREAM_CLIENT_COUNT.pop(camera_id, None)
@@ -941,7 +951,7 @@ async def delete_camera(camera_id: str, _auth: bool = Depends(require_api_token)
     try:
         from ibvap.services.persistence import delete_camera_from_db
 
-        _track_task(asyncio.create_task(delete_camera_from_db(camera_id)))
+        await delete_camera_from_db(camera_id)
     except Exception:
         pass
     return {"status": "deleted", "id": camera_id}

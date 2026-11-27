@@ -121,7 +121,16 @@ class WatchlistStore:
         self._save_timer: threading.Timer | None = None
         self._save_debounce_s = 0.5
         self._entries: dict[str, WatchlistEntry] = {}
+        self._has_face_targets = False
         self._load()
+
+    def _refresh_target_flags_locked(self) -> None:
+        self._has_face_targets = any(
+            e.target_type == TargetType.FACE and len(e.gallery) > 0 for e in self._entries.values()
+        )
+
+    def has_face_targets(self) -> bool:
+        return self._has_face_targets
 
     def flush(self, timeout: float = 2.0) -> None:
         """Block until any pending debounced save drains, then persist if dirty.
@@ -174,49 +183,62 @@ class WatchlistStore:
                 data = json.load(f)
             entries: dict[str, WatchlistEntry] = {}
             for item in data.get("entries", []):
-                # decode gallery vectors from base64 or lists
-                gallery: list[np.ndarray] = []
-                for raw_v in item.get("gallery", []):
-                    if isinstance(raw_v, str):
-                        b = base64.b64decode(raw_v.encode("ascii"))
-                        arr = np.frombuffer(b, dtype=np.float32).copy()
-                        if is_valid_exemplar(arr):
-                            gallery.append(arr)
-                    elif isinstance(raw_v, list):
-                        arr = np.array(raw_v, dtype=np.float32)
-                        if is_valid_exemplar(arr):
-                            gallery.append(arr)
-
-                raw_threat = str(item.get("threat_level", "HIGH")).upper()
                 try:
-                    threat = ThreatLevel(raw_threat)
-                except ValueError:
-                    threat = ThreatLevel.HIGH
+                    item_id = item.get("id")
+                    item_name = item.get("name")
+                    if not isinstance(item_id, str) or not item_id or not isinstance(item_name, str) or not item_name:
+                        continue
+                    # decode gallery vectors from base64 or lists
+                    gallery: list[np.ndarray] = []
+                    for raw_v in item.get("gallery", []):
+                        try:
+                            if isinstance(raw_v, str):
+                                b = base64.b64decode(raw_v.encode("ascii"), validate=True)
+                                if len(b) != 128 * 4:
+                                    continue
+                                arr = np.frombuffer(b, dtype=np.float32).copy()
+                                if is_valid_exemplar(arr):
+                                    gallery.append(arr)
+                            elif isinstance(raw_v, list):
+                                arr = np.array(raw_v, dtype=np.float32)
+                                if is_valid_exemplar(arr):
+                                    gallery.append(arr)
+                        except Exception:
+                            continue
 
-                target_type_str = str(item.get("target_type", "face")).lower()
-                target_type = TargetType.PLATE if target_type_str == "plate" else TargetType.FACE
-                plate_number = item.get("plate_number")
-                normalized_plate = item.get("normalized_plate") or (
-                    normalize_plate_string(plate_number) if plate_number else None
-                )
+                    raw_threat = str(item.get("threat_level", "HIGH")).upper()
+                    try:
+                        threat = ThreatLevel(raw_threat)
+                    except ValueError:
+                        threat = ThreatLevel.HIGH
 
-                entry = WatchlistEntry(
-                    id=item["id"],
-                    name=item["name"],
-                    threat_level=threat,
-                    notes=item.get("notes", ""),
-                    created_at=float(item.get("created_at", time.time())),
-                    gallery=gallery,
-                    thumbnail_b64=item.get("thumbnail_b64", ""),
-                    sight_count=int(item.get("sight_count", 0)),
-                    last_sighted=float(item["last_sighted"]) if item.get("last_sighted") is not None else None,
-                    target_type=target_type,
-                    plate_number=plate_number,
-                    normalized_plate=normalized_plate,
-                    vehicle_description=item.get("vehicle_description"),
-                )
-                entries[entry.id] = entry
+                    target_type_str = str(item.get("target_type", "face")).lower()
+                    target_type = TargetType.PLATE if target_type_str == "plate" else TargetType.FACE
+                    plate_number = item.get("plate_number")
+                    normalized_plate = item.get("normalized_plate") or (
+                        normalize_plate_string(plate_number) if plate_number else None
+                    )
+
+                    entry = WatchlistEntry(
+                        id=item_id,
+                        name=item_name,
+                        threat_level=threat,
+                        notes=item.get("notes", ""),
+                        created_at=float(item.get("created_at", time.time())),
+                        gallery=gallery,
+                        thumbnail_b64=item.get("thumbnail_b64", ""),
+                        sight_count=int(item.get("sight_count", 0)),
+                        last_sighted=float(item["last_sighted"]) if item.get("last_sighted") is not None else None,
+                        target_type=target_type,
+                        plate_number=plate_number,
+                        normalized_plate=normalized_plate,
+                        vehicle_description=item.get("vehicle_description"),
+                    )
+                    entries[entry.id] = entry
+                except Exception:
+                    continue
             self._entries = entries
+            self._refresh_target_flags_locked()
             logger.info("Loaded %d watchlist targets from %s", len(self._entries), self.storage_path)
         except Exception as ex:
             logger.warning("Failed to load watchlist from %s: %s", self.storage_path, ex)
@@ -266,6 +288,7 @@ class WatchlistStore:
             entry.invalidate_cache()
             self._cancel_debounce_locked()
             self._entries[entry.id] = entry
+            self._refresh_target_flags_locked()
             self._save()
             self._dirty = False
 
@@ -273,6 +296,7 @@ class WatchlistStore:
         with self._lock:
             if entry_id in self._entries:
                 del self._entries[entry_id]
+                self._refresh_target_flags_locked()
                 self._cancel_debounce_locked()
                 self._save()
                 self._dirty = False
@@ -378,12 +402,14 @@ class WatchlistStore:
         amber_threshold: float = 0.42,
     ) -> MatchResult | None:
         """Perform Exemplar Gallery max-cosine matching for a 128-d query feature vector."""
+        if not self._has_face_targets:
+            return None
         with self._lock:
             snapshot = list(self._entries.values())
-        if not snapshot or query_feat.size == 0:
+        q = np.asarray(query_feat, dtype=np.float32).flatten()
+        if not snapshot or q.size == 0:
             return None
 
-        q = np.asarray(query_feat, dtype=np.float32).flatten()
         if not is_valid_exemplar(q):
             return None
         q = q / float(np.linalg.norm(q))
@@ -418,10 +444,13 @@ class WatchlistStore:
 
 # Global singleton instance for application runtime
 _GLOBAL_WATCHLIST_STORE: WatchlistStore | None = None
+_WATCHLIST_LOCK = threading.Lock()
 
 
 def get_watchlist_store() -> WatchlistStore:
     global _GLOBAL_WATCHLIST_STORE
     if _GLOBAL_WATCHLIST_STORE is None:
-        _GLOBAL_WATCHLIST_STORE = WatchlistStore()
+        with _WATCHLIST_LOCK:
+            if _GLOBAL_WATCHLIST_STORE is None:
+                _GLOBAL_WATCHLIST_STORE = WatchlistStore()
     return _GLOBAL_WATCHLIST_STORE

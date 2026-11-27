@@ -1,83 +1,109 @@
 import { useEffect, useState } from "react";
-
-type Event = { id: string; camera_id: string; event_type: string; zone_id?: string; confidence?: number };
-type Camera = { id: string; name: string; endpoint: string; observed_state: string; stream_epoch: number };
+import { base, fetchCameras, fetchEvents, type Camera, type EventItem } from "../lib/api";
+import { PageHeader } from "../components/ui/PageHeader";
+import { VideoIcon } from "../components/Icons";
 
 export function Monitor() {
-  const [events, setEvents] = useState<Event[]>([]);
+  const [events, setEvents] = useState<EventItem[]>([]);
   const [cameras, setCameras] = useState<Camera[]>([]);
   const [overlay, setOverlay] = useState<"minimal" | "operational" | "diagnostic">("operational");
 
   useEffect(() => {
-    fetch("/api/v1/events")
-      .then((r) => r.json())
-      .then((data) => setEvents(Array.isArray(data) ? data : (data?.items ?? [])))
-      .catch(() => {});
-
-    fetch("/api/v1/cameras")
-      .then((r) => r.json())
-      .then((data) => setCameras(Array.isArray(data) ? data : (data?.items ?? [])))
-      .catch(() => {});
+    fetchEvents(20).then(setEvents).catch(() => {});
+    fetchCameras().then(setCameras).catch(() => {});
   }, []);
 
   const activeCam = cameras[0];
-  const streamUrl = activeCam?.endpoint || "";
+  const streamUrl = activeCam ? base(`/api/v1/cameras/${activeCam.id}/stream`) : "";
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
-      <div className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-6 py-3 flex items-center justify-between">
-        <h1 className="text-sm font-semibold">Monitoring workspace</h1>
-        <div className="flex items-center gap-2 text-xs">
-          <span className="h-2 w-2 rounded-full bg-emerald-500" /> Connected
-          <select value={overlay} onChange={(e) => setOverlay(e.target.value as never)} className="ml-3 rounded border px-2 py-1">
-            <option value="minimal">Minimal</option>
-            <option value="operational">Operational</option>
-            <option value="diagnostic">Diagnostic</option>
-          </select>
-        </div>
-      </div>
+    <div className="mx-auto w-full max-w-6xl space-y-5 p-2 sm:p-4">
+      <PageHeader
+        title="Monitoring Workspace"
+        subtitle="Single-feed legacy diagnostics and recent event log"
+        icon={<VideoIcon className="w-5 h-5" />}
+        iconTone="accent"
+        badge={
+          <span className="ui-badge ui-badge-ok">
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--ok)]" />
+            {activeCam ? "Connected" : "Standby"}
+          </span>
+        }
+        actions={
+          <div className="flex items-center gap-2">
+            <label htmlFor="legacy-overlay-mode" className="text-xs font-semibold text-[var(--ink-muted)]">
+              Overlay
+            </label>
+            <select
+              id="legacy-overlay-mode"
+              value={overlay}
+              onChange={(e) => setOverlay(e.target.value as typeof overlay)}
+              className="ui-select !w-auto text-xs font-semibold"
+            >
+              <option value="minimal">Minimal</option>
+              <option value="operational">Operational</option>
+              <option value="diagnostic">Diagnostic</option>
+            </select>
+          </div>
+        }
+      />
 
-      <div className="mx-auto max-w-6xl p-6 grid grid-cols-3 gap-6">
-        {/* dominant player */}
-        <div className="col-span-2">
-          <div data-testid="live-player" className="aspect-video rounded-2xl bg-slate-900 overflow-hidden relative grid place-items-center text-white">
-            {streamUrl.startsWith("http") ? (
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <div className="lg:col-span-2 space-y-2.5">
+          <div
+            data-testid="live-player"
+            className="ui-optical-well aspect-video relative grid place-items-center overflow-hidden"
+          >
+            {streamUrl ? (
               <img
                 src={streamUrl}
                 alt={activeCam?.name || "Camera feed"}
                 className="w-full h-full object-contain"
               />
             ) : (
-              <div className="text-center">
-                <div className="text-sm">Camera feed</div>
-                <div className="mt-1 text-xs text-slate-400">Waiting for video stream signal</div>
-                <div className="mt-2 text-xs">Overlay: {overlay} • Zone: Restricted • Track IDs • Direction</div>
+              <div className="text-center p-6">
+                <div className="text-sm font-semibold text-white">No camera signal</div>
+                <div className="mt-1 text-xs text-white/70">
+                  Connect a camera or return to the main overview cockpit.
+                </div>
               </div>
             )}
           </div>
-          <div className="mt-3 flex items-center justify-between text-xs text-slate-500">
-            <span>Camera: {activeCam?.name || "Entrance Camera"} • {activeCam?.observed_state || "STREAMING"} • epoch {activeCam?.stream_epoch ?? 0}</span>
-            <span>Last frame 120ms • Analysis 12 FPS • Inference 18ms</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-[var(--ink-muted)]">
+            <span>
+              Camera: {activeCam?.name || "--"} • {activeCam?.observed_state || "OFFLINE"} • epoch{" "}
+              {activeCam?.stream_epoch ?? "--"}
+            </span>
+            <span>Mode: {overlay}</span>
           </div>
         </div>
 
-        {/* events rail */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-4">
-          <h3 className="text-sm font-semibold">Recent events</h3>
-          <div className="mt-3 space-y-2 max-h-96 overflow-auto">
-            {events.length === 0 && <div className="text-xs text-slate-400">No operational events detected</div>}
-            {events.slice(0, 5).map((ev) => (
-              <div key={ev.id} className="rounded-xl border border-slate-100 p-3 text-xs">
-                <div className="font-medium">{ev.event_type}</div>
-                <div className="text-slate-500">{ev.camera_id} • zone {ev.zone_id ?? "—"}</div>
-              </div>
-            ))}
+        <aside className="ui-panel-elevated flex flex-col overflow-hidden">
+          <div className="border-b border-[var(--line)] bg-[var(--bg-surface)] px-4 py-3">
+            <h2 className="text-sm font-semibold text-[var(--ink-strong)]">Recent events</h2>
           </div>
-          <div className="mt-3 text-xs text-slate-500">Overlay staleness: fresh • Redaction: original</div>
-        </div>
-      </div>
-      <div className="mx-auto max-w-6xl px-6 pb-6 text-xs text-slate-400">
-        Status available.
+          <div className="flex-1 overflow-y-auto p-3 space-y-2 max-h-96">
+            {events.length === 0 ? (
+              <div className="py-8 text-center text-xs text-[var(--ink-subtle)]">
+                No operational events detected
+              </div>
+            ) : (
+              events.slice(0, 8).map((ev) => (
+                <div
+                  key={ev.id}
+                  className="rounded-[var(--r-control)] border border-[var(--line)] bg-[var(--bg-surface)] p-3 text-xs"
+                >
+                  <div className="font-semibold text-[var(--ink-strong)]">
+                    {ev.event_type.replace(/_/g, " ")}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-[var(--ink-muted)]">
+                    {ev.camera_id} • zone {ev.zone_id ?? "--"}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </aside>
       </div>
     </div>
   );

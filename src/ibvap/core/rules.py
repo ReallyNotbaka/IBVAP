@@ -99,18 +99,12 @@ class RuleEngine:
                     or (tw.direction == "inside_to_outside" and st.last_side < 0 and side > 0)
                 )
                 if direction_ok:
-                    dedup = (
-                        f"trip:{tw_id}:{track_id}:{int(timestamp // self.cooldown_seconds)}"
-                        if self.cooldown_seconds > 0
-                        else f"trip:{tw_id}:{track_id}:{timestamp}"
-                    )
+                    dedup = f"trip:{tw_id}:{track_id}"
                     if self._should_emit(dedup, timestamp):
                         events.append({"type": "tripwire_cross", "tripwire_id": tw_id, "direction": tw.direction})
                         st.armed = False
                         st.last_cross = timestamp
-                st.last_side = side
-                st.last_pos = footpoint
-            else:
+            if abs(side) > 1e-12:
                 st.last_side = side
                 st.last_pos = footpoint
         return events
@@ -134,11 +128,7 @@ class RuleEngine:
                     ls.enter_ts = timestamp
                 dwell = timestamp - ls.enter_ts
                 if dwell >= self.loiter_seconds and not ls.dwell_triggered:
-                    dedup = (
-                        f"loiter:{zid}:{track_id}:{int(timestamp // self.cooldown_seconds)}"
-                        if self.cooldown_seconds > 0
-                        else f"loiter:{zid}:{track_id}:{timestamp}"
-                    )
+                    dedup = f"loiter:{zid}:{track_id}"
                     if self._should_emit(dedup, timestamp):
                         events.append({"type": "loitering", "zone_id": zid, "dwell": dwell})
                         ls.dwell_triggered = True
@@ -159,7 +149,6 @@ class RuleEngine:
 
     def _should_emit(self, dedup: str, now: float) -> bool:
         if self.cooldown_seconds <= 0:
-            self._last_event_at[dedup] = now
             return True
         last = self._last_event_at.get(dedup)
         if last is not None and (now - last) < self.cooldown_seconds:

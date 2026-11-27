@@ -310,3 +310,135 @@ test('single Backspace removes exactly one fence point', async ({ page }) => {
   await page.keyboard.press('Backspace');
   await expect(page.getByText('2 pts')).toBeVisible();
 });
+
+test('alerts console normalizes RED/MEDIUM threat filters and acknowledges full deduped groups', async ({ page }) => {
+  const now = Math.floor(Date.now() / 1000);
+  await page.route('**/api/v1/cameras', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([CAM_A]) }),
+  );
+  await page.route('**/api/v1/health', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok' }) }),
+  );
+  await page.route('**/api/v1/watchlist', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }),
+  );
+  await page.route('**/api/v1/events*', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([
+        {
+          id: 'ev-red-1',
+          camera_id: 'cam-a',
+          zone_id: 'gate',
+          track_id: 7,
+          event_type: 'zone_intrusion',
+          created_at: now - 2,
+          explanation: { tier: 'RED', rule: 'Red breach group' },
+        },
+        {
+          id: 'ev-red-2',
+          camera_id: 'cam-a',
+          zone_id: 'gate',
+          track_id: 7,
+          event_type: 'zone_intrusion',
+          created_at: now - 4,
+          explanation: { tier: 'RED', rule: 'Red breach group' },
+        },
+        {
+          id: 'ev-med-1',
+          camera_id: 'cam-a',
+          zone_id: 'yard',
+          track_id: 9,
+          event_type: 'suspicious_loitering',
+          created_at: now - 8,
+          explanation: { threat_level: 'MEDIUM', rule: 'Amber medium dwell' },
+        },
+      ]),
+    }),
+  );
+
+  await page.goto('/alerts');
+
+  await expect(page.getByText('Red breach group')).toBeVisible();
+  await expect(page.getByText('Amber medium dwell')).toBeVisible();
+
+  const threatSelect = page.getByLabel('Filter by threat priority');
+  await threatSelect.selectOption('AMBER');
+  await expect(page.getByText('Amber medium dwell')).toBeVisible();
+  await expect(page.getByText('Red breach group')).toBeHidden();
+
+  await threatSelect.selectOption('CRITICAL');
+  await expect(page.getByText('Red breach group')).toBeVisible();
+  await expect(page.getByText('Amber medium dwell')).toBeHidden();
+
+  await threatSelect.selectOption('all');
+  // Acknowledge the deduped Red group (2 events coalesced) -> both must vanish.
+  await page.getByRole('button', { name: 'Acknowledge' }).first().click();
+  await expect(page.getByText('Red breach group')).toBeHidden();
+  await expect(page.getByText('Amber medium dwell')).toBeVisible();
+});
+
+test('connect modal preserves partial IPv4 typing without shorthand expansion', async ({ page }) => {
+  await page.route('**/api/v1/cameras', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }),
+  );
+  await mockBase(page);
+
+  await page.goto('/connect/phone');
+  const hostInput = page.getByPlaceholder('e.g. 192.168.1.50 or 10.106.31.201:8000');
+  await expect(hostInput).toBeVisible();
+
+  await hostInput.fill('http://192.168');
+  await expect(hostInput).toHaveValue('http://192.168');
+
+  await hostInput.fill('192.168:8080');
+  await expect(hostInput).toHaveValue('192.168:8080');
+});
+
+test('vehicle ANPR boxes render as "<vehicle> <plate number>"', async ({ page }) => {
+  await page.route('**/api/v1/cameras', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([CAM_A]) }),
+  );
+  await mockBase(page);
+  await page.route('**/api/v1/cameras/*/stream*', (route) =>
+    route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1PX }),
+  );
+  await page.route('**/api/v1/cameras/*/observations', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        runtime: 'DirectML',
+        active_model: 'yolo26n',
+        tracks: [
+          {
+            track_id: 11,
+            class_name: 'car',
+            confidence: 0.92,
+            bbox_norm: [0.1, 0.2, 0.45, 0.7],
+            plate: 'CTL0304',
+            intrusion: false,
+          },
+          {
+            track_id: 12,
+            class_name: 'truck',
+            confidence: 0.88,
+            bbox_norm: [0.55, 0.25, 0.9, 0.8],
+            intrusion: false,
+          },
+        ],
+        detections: [],
+        faces: [],
+        plates: [{ text: 'AP48955', confidence: 0.96, track_id: 12 }],
+        plate_detections: [],
+      }),
+    }),
+  );
+
+  await page.goto('/');
+  const tile = page.getByTestId('live-player-cam-a');
+  await expect(tile).toBeVisible();
+  await expect(tile.locator('svg text').filter({ hasText: /Car CTL0304/ })).toBeVisible();
+  await expect(tile.locator('svg text').filter({ hasText: /Truck AP48955/ })).toBeVisible();
+});

@@ -130,7 +130,7 @@ async def start_model_download(
 
     manager = get_download_manager()
     prog = manager.get_or_create_progress(model_name)
-    if prog.status == "downloading":
+    if prog.status in {"downloading", "verifying"}:
         return {"status": "in_progress", "model_name": model_name}
 
     # Spawn background download task (non-blocking, tracked against premature GC)

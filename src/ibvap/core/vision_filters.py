@@ -13,11 +13,33 @@ import cv2
 import numpy as np
 
 
+def _to_uint8_gray(image: np.ndarray) -> np.ndarray:
+    arr = image if image.dtype == np.uint8 else np.clip(image, 0, 255).astype(np.uint8)
+    if arr.ndim == 3 and arr.shape[2] == 3:
+        return cv2.cvtColor(arr, cv2.COLOR_BGR2GRAY)
+    if arr.ndim == 3 and arr.shape[2] == 4:
+        return cv2.cvtColor(arr, cv2.COLOR_BGRA2GRAY)
+    if arr.ndim == 3 and arr.shape[2] == 1:
+        return arr[:, :, 0]
+    return arr.copy()
+
+
+def _to_uint8_bgr(image: np.ndarray) -> np.ndarray:
+    arr = image if image.dtype == np.uint8 else np.clip(image, 0, 255).astype(np.uint8)
+    if arr.ndim == 2:
+        return cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
+    if arr.ndim == 3 and arr.shape[2] == 4:
+        return cv2.cvtColor(arr, cv2.COLOR_BGRA2BGR)
+    if arr.ndim == 3 and arr.shape[2] == 1:
+        return cv2.cvtColor(arr[:, :, 0], cv2.COLOR_GRAY2BGR)
+    return arr.copy()
+
+
 def apply_white_hot_flir(image: np.ndarray) -> np.ndarray:
     """Simulate White-Hot Forward Looking Infrared (FLIR) thermal imaging."""
     if image is None or image.size == 0 or len(image.shape) < 2 or image.shape[0] < 2 or image.shape[1] < 2:
         return image
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 and image.shape[2] == 3 else image.copy()
+    gray = _to_uint8_gray(image)
 
     # Contrast stretch with thermal curve emphasis
     # (preallocated dst: identical output to dst=None; satisfies cv2 stubs)
@@ -42,7 +64,7 @@ def apply_ironbow_flir(image: np.ndarray) -> np.ndarray:
     """Simulate military Ironbow false-color thermal palette."""
     if image is None or image.size == 0 or len(image.shape) < 2 or image.shape[0] < 2 or image.shape[1] < 2:
         return image
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 and image.shape[2] == 3 else image.copy()
+    gray = _to_uint8_gray(image)
 
     # Pre-process with CLAHE for local thermal contrast
     clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
@@ -53,18 +75,14 @@ def apply_ironbow_flir(image: np.ndarray) -> np.ndarray:
 
 def apply_tactical_defog(image: np.ndarray) -> np.ndarray:
     """Apply tactical defog / haze penetration using LAB CLAHE and unsharp masking."""
-    if (
-        image is None
-        or image.size == 0
-        or len(image.shape) != 3
-        or image.shape[2] != 3
-        or image.shape[0] < 2
-        or image.shape[1] < 2
-    ):
+    if image is None or image.size == 0 or len(image.shape) < 2 or image.shape[0] < 2 or image.shape[1] < 2:
         return image if image is None else image.copy()
+    bgr = _to_uint8_bgr(image)
+    if bgr.ndim != 3 or bgr.shape[2] != 3:
+        return bgr
 
     # Convert to LAB color space
-    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
     l_chan, a_chan, b_chan = cv2.split(lab)
 
     # Apply CLAHE to luminance channel

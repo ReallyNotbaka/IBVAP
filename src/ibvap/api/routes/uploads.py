@@ -31,6 +31,7 @@ router = APIRouter(prefix="/api/v1/uploads", tags=["uploads"])
 logger = structlog.get_logger(__name__)
 
 _UPLOADS: dict[str, dict[str, Any]] = {}
+_FINALIZE_LOCKS: dict[str, asyncio.Lock] = {}
 UPLOAD_RETENTION_SECONDS = 24 * 60 * 60
 UPLOAD_ROOTS = (Path("data/uploads"), Path("data/quarantine"))
 UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1MB streaming chunks (no unbounded read)
@@ -58,8 +59,8 @@ def cleanup_expired_uploads(now: float | None = None) -> int:
         if not root.exists():
             continue
         for path in root.iterdir():
-            if path.is_file() and path.stat().st_mtime < cutoff:
-                with contextlib.suppress(OSError):
+            with contextlib.suppress(OSError):
+                if path.is_file() and path.stat().st_mtime < cutoff:
                     path.unlink()
                     removed += 1
     return removed
@@ -162,6 +163,7 @@ def _public_upload_payload(data: dict[str, object]) -> dict[str, object]:
 async def delete_upload(upload_id: str, _auth: bool = Depends(require_api_token)) -> dict[str, str]:
     # Task 1 P0: mutating route now behind API-token guard.
     data = _UPLOADS.pop(upload_id, None)
+    _FINALIZE_LOCKS.pop(upload_id, None)
     if not data:
         raise HTTPException(status_code=404, detail="Upload not found")
     _remove_path(data.get("path"))
@@ -217,27 +219,32 @@ def probe_quarantined_video(path: Path) -> None:
 
 @router.post("/{upload_id}/finalize", response_model=dict[str, object])
 async def finalize_upload(upload_id: str, _auth: bool = Depends(require_api_token)) -> dict[str, object]:
-    data = _UPLOADS.get(upload_id)
-    if not data:
-        raise HTTPException(status_code=404, detail="Upload not found")
-    # re-hash and validate
-    qpath = Path(str(data["path"]))
-    if not qpath.exists():
-        raise HTTPException(status_code=404, detail="Quarantined file missing")
-    # sandboxed probe would run here via PyAV - for Phase 2 we just check hash
-    # streaming_hash does blocking file IO — offload from event loop.
-    sha = await asyncio.to_thread(streaming_hash, qpath)
-    if sha != data["sha256"]:
-        raise HTTPException(status_code=400, detail="Hash mismatch")
-    # Decode-validate: only real video becomes trusted footage.
-    await asyncio.to_thread(probe_quarantined_video, qpath)
-    # promote
-    ppath = promoted_path(upload_id, str(data["filename"]))
-    ppath.parent.mkdir(parents=True, exist_ok=True)
-    qpath.rename(ppath)
-    data["status"] = "promoted"
-    data["path"] = str(ppath)
-    return _public_upload_payload(data)
+    lock = _FINALIZE_LOCKS.setdefault(upload_id, asyncio.Lock())
+    async with lock:
+        data = _UPLOADS.get(upload_id)
+        if not data:
+            _FINALIZE_LOCKS.pop(upload_id, None)
+            raise HTTPException(status_code=404, detail="Upload not found")
+        if data.get("status") == "promoted":
+            return _public_upload_payload(data)
+        # re-hash and validate
+        qpath = Path(str(data["path"]))
+        if not qpath.exists():
+            raise HTTPException(status_code=404, detail="Quarantined file missing")
+        # sandboxed probe would run here via PyAV - for Phase 2 we just check hash
+        # streaming_hash does blocking file IO — offload from event loop.
+        sha = await asyncio.to_thread(streaming_hash, qpath)
+        if sha != data["sha256"]:
+            raise HTTPException(status_code=400, detail="Hash mismatch")
+        # Decode-validate: only real video becomes trusted footage.
+        await asyncio.to_thread(probe_quarantined_video, qpath)
+        # promote
+        ppath = promoted_path(upload_id, str(data["filename"]))
+        ppath.parent.mkdir(parents=True, exist_ok=True)
+        qpath.rename(ppath)
+        data["status"] = "promoted"
+        data["path"] = str(ppath)
+        return _public_upload_payload(data)
 
 
 @router.post("/{upload_id}/analyze", response_model=dict[str, object])
@@ -261,6 +268,8 @@ async def analyze_upload(
     data = _UPLOADS.get(upload_id)
     if not data:
         raise HTTPException(status_code=404, detail="Upload not found")
+    if data.get("status") != "promoted":
+        raise HTTPException(status_code=409, detail="Upload must be finalized before analysis")
     path = Path(str(data["path"]))
     if not path.exists():
         raise HTTPException(status_code=404, detail="File missing - finalize first")

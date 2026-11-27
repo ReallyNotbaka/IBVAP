@@ -5,8 +5,9 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 
 from ibvap.api.auth import require_api_token
 
@@ -25,10 +26,20 @@ class SiteCreate(BaseModel):
 async def create_site(req: SiteCreate, _auth: bool = Depends(require_api_token)) -> dict[str, Any]:
     from ibvap.services.persistence import save_site_to_db
 
+    try:
+        org_uuid = uuid.UUID(str(req.organization_id))
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail="Invalid organization_id UUID") from exc
+
     sid = str(uuid.uuid4())
-    data = {"id": sid, "name": req.name, "organization_id": req.organization_id, "timezone": req.timezone}
+    data = {"id": sid, "name": req.name, "organization_id": str(org_uuid), "timezone": req.timezone}
+    try:
+        await save_site_to_db(data, raise_on_error=True)
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="Site conflict or missing organization") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Failed to persist site") from exc
     _SITES[sid] = data
-    await save_site_to_db(data)
     return data
 
 

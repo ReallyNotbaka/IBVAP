@@ -2,43 +2,48 @@ import { useQuery } from "@tanstack/react-query";
 import { fetchHealth } from "../lib/api";
 
 export function HealthBar() {
-  const { data } = useQuery({ queryKey: ["health"], queryFn: fetchHealth, refetchInterval: 5000, refetchIntervalInBackground: false, refetchOnWindowFocus: false, retry: 1 });
+  const { data } = useQuery({
+    queryKey: ["health"],
+    queryFn: fetchHealth,
+    refetchInterval: 5000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
+    retry: 1,
+  });
 
   if (!data) {
     return (
-      <div className="border-t border-slate-200/80 dark:border-white/10 px-3.5 py-2.5 text-[11px] text-slate-400 dark:text-slate-500">
+      <div className="border-t border-[var(--line)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs text-[var(--ink-subtle)]">
         System health — loading…
       </div>
     );
   }
 
-  const storage = (data as { storage_pressure?: string }).storage_pressure ?? "Normal";
-  // Missing/null backend counters render as unknown — never fabricate.
+  const storage =
+    data.checks?.storage_pressure ??
+    (data as { storage_pressure?: string }).storage_pressure ??
+    "Normal";
   const drops = (data as { queue_drops?: number | null }).queue_drops ?? null;
   const ocrTimeouts = (data as { ocr_timeouts?: number | null }).ocr_timeouts ?? null;
-  const isEmergency = storage === "Emergency";
+  const isEmergency = storage.toLowerCase().includes("emergency");
 
   return (
     <div
-      className={`border-t px-3.5 py-2.5 text-[11px] flex items-center justify-between gap-2 shrink-0 transition-colors ${
+      className={`border-t px-3.5 py-2.5 text-xs flex items-center justify-between gap-2 shrink-0 ${
         isEmergency
-          ? "bg-rose-500/10 border-rose-500/30 text-rose-400"
-          : "border-slate-200/80 dark:border-white/10 text-slate-500 dark:text-slate-400"
+          ? "bg-[var(--signal-soft)] border-[var(--signal-border)] text-[var(--signal)]"
+          : "bg-[var(--bg-surface)] border-[var(--line)] text-[var(--ink-muted)]"
       }`}
     >
-      <span className="font-medium truncate">
-        Health • drops {drops ?? "--"}{ocrTimeouts !== null ? ` • ocr ${ocrTimeouts}` : ""} • {(data as { status?: string }).status ?? "ok"}
+      <span className="font-mono text-[11px] font-medium truncate">
+        Health • drops {drops ?? "--"}
+        {ocrTimeouts !== null ? ` • ocr ${ocrTimeouts}` : ""} •{" "}
+        {(data as { status?: string }).status ?? "ok"}
       </span>
-      <span
-        className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[10px] font-mono font-semibold shrink-0 ${
-          isEmergency
-            ? "bg-rose-500/20 text-rose-300 border border-rose-500/30"
-            : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200/70 dark:border-white/10"
-        }`}
-      >
+      <span className={`ui-badge shrink-0 ${isEmergency ? "ui-badge-signal" : "ui-badge-ok"}`}>
         <span
           className={`h-1.5 w-1.5 rounded-full ${
-            isEmergency ? "bg-rose-500 animate-ping" : "bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.8)]"
+            isEmergency ? "bg-[var(--signal)]" : "bg-[var(--ok)]"
           }`}
         />
         {storage}

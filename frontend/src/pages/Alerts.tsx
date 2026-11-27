@@ -7,7 +7,6 @@ import {
   AlertTriangleIcon,
   ShieldCheckIcon,
   VideoIcon,
-  CloseIcon,
   SparkIcon,
   DownloadIcon,
   SettingsIcon,
@@ -15,6 +14,7 @@ import {
 } from "../components/Icons";
 import { EvidenceModal } from "../components/EvidenceModal";
 import { SettingsModal } from "../components/SettingsModal";
+import { PageHeader } from "../components/ui/PageHeader";
 
 type AlertTab = "all" | "watchlist" | "intrusions" | "exits" | "system";
 
@@ -72,10 +72,15 @@ export function Alerts() {
       .filter((ev) => !NOISY_FOV_TYPES.has((ev.event_type || "").toLowerCase()));
 
     if (!dedupEnabled) {
-      return active.map((ev) => ({ event: ev, count: 1, latestTime: ev.created_at || Date.now() / 1000 }));
+      return active.map((ev) => ({
+        event: ev,
+        ids: [ev.id],
+        count: 1,
+        latestTime: ev.created_at || Date.now() / 1000,
+      }));
     }
 
-    const grouped: Array<{ event: EventItem; count: number; latestTime: number }> = [];
+    const grouped: Array<{ event: EventItem; ids: string[]; count: number; latestTime: number }> = [];
     for (const ev of active) {
       const evTime = ev.created_at || Date.now() / 1000;
       // Match with last group if same camera, zone, event_type, and track within 20 seconds
@@ -93,12 +98,13 @@ export function Alerts() {
 
       if (existing) {
         existing.count += 1;
+        existing.ids.push(ev.id);
         if (evTime > existing.latestTime) {
           existing.latestTime = evTime;
           existing.event = ev;
         }
       } else {
-        grouped.push({ event: ev, count: 1, latestTime: evTime });
+        grouped.push({ event: ev, ids: [ev.id], count: 1, latestTime: evTime });
       }
     }
     return grouped;
@@ -133,8 +139,14 @@ export function Alerts() {
 
       // Threat filter
       if (threatFilter !== "all") {
-        const tl = (ev.explanation?.threat_level || ev.explanation?.tier || "INFO").toUpperCase();
-        if (tl !== threatFilter) return false;
+        const rawThreat = (ev.explanation?.threat_level || ev.explanation?.tier || "INFO").toUpperCase();
+        const normalizedThreat =
+          rawThreat === "RED"
+            ? "CRITICAL"
+            : rawThreat === "MEDIUM"
+            ? "AMBER"
+            : rawThreat;
+        if (normalizedThreat !== threatFilter && rawThreat !== threatFilter) return false;
       }
 
       // Search query
@@ -163,6 +175,7 @@ export function Alerts() {
 
   const handleClearAll = async () => {
     if (confirm("Clear all operational alerts from log?")) {
+      setActionError("");
       setIsClearing(true);
       try {
         await clearEvents();
@@ -176,8 +189,14 @@ export function Alerts() {
     }
   };
 
-  const handleAcknowledge = (id: string) => {
-    setAcknowledgedIds((prev) => new Set(prev).add(id));
+  const handleAcknowledge = (ids: string[]) => {
+    setAcknowledgedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        next.add(id);
+      }
+      return next;
+    });
   };
 
   const handleExportCSV = () => {
@@ -241,107 +260,116 @@ export function Alerts() {
 
   return (
     <div className="p-4 sm:p-6 max-w-6xl mx-auto w-full space-y-5">
-      {/* Header with Stats & Actions */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200/80 dark:border-white/10 pb-5">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 shadow-sm">
-            <BellIcon className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              Operational Alerts Console
-              {tabCounts.all > 0 && (
-                <span className="rounded-md bg-rose-500/15 text-rose-600 dark:text-rose-400 text-xs px-2.5 py-0.5 font-mono font-bold border border-rose-500/30">
-                  {tabCounts.all} Active
-                </span>
-              )}
-            </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Watchlist matches, boundary crossing telemetry, and system incident stream
-            </p>
-          </div>
-        </div>
+      <PageHeader
+        title="Operational Alerts Console"
+        subtitle="Watchlist matches, boundary crossing telemetry, and system incident stream"
+        icon={<BellIcon className="w-5 h-5" />}
+        iconTone={tabCounts.all > 0 ? "signal" : "default"}
+        badge={
+          tabCounts.all > 0 ? (
+            <span className="ui-badge ui-badge-signal">{tabCounts.all} Active</span>
+          ) : undefined
+        }
+        actions={
+          <>
+            <label className="inline-flex h-8 items-center gap-2 rounded-[var(--r-control)] border border-[var(--line)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--ink)] cursor-pointer select-none hover:border-[var(--line-strong)] transition-colors">
+              <input
+                type="checkbox"
+                checked={dedupEnabled}
+                onChange={(e) => setDedupEnabled(e.target.checked)}
+                className="h-3.5 w-3.5 cursor-pointer"
+              />
+              <span>Debounce Rapid Events</span>
+            </label>
 
-        <div className="flex items-center gap-2.5">
-          <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-400 cursor-pointer select-none bg-slate-100/70 dark:bg-slate-800/80 px-3 py-1.5 rounded-lg border border-slate-200/80 dark:border-white/5">
-            <input
-              type="checkbox"
-              checked={dedupEnabled}
-              onChange={(e) => setDedupEnabled(e.target.checked)}
-              className="rounded accent-slate-900 dark:accent-white"
-            />
-            <span>Debounce Rapid Events</span>
-          </label>
+            <button
+              type="button"
+              onClick={() => {
+                setActionError("");
+                void refetch();
+              }}
+              className="ui-btn ui-btn-compact"
+            >
+              Refresh
+            </button>
 
-          <button
-            onClick={() => refetch()}
-            className="btn-instrument"
-          >
-            Refresh
-          </button>
+            <button
+              type="button"
+              onClick={handleExportCSV}
+              disabled={filteredEvents.length === 0}
+              className="ui-btn ui-btn-compact"
+              title="Export filtered alerts to CSV incident report"
+            >
+              <DownloadIcon className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+              <span>Export CSV</span>
+            </button>
 
-          <button
-            onClick={handleExportCSV}
-            disabled={filteredEvents.length === 0}
-            className="btn-instrument"
-            title="Export filtered alerts to CSV incident report"
-          >
-            <DownloadIcon className="w-3.5 h-3.5 text-slate-400" />
-            <span>Export CSV</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="ui-btn ui-btn-compact"
+              title="Configure C2 Webhook Relay & Sensitivity Parameters"
+            >
+              <SettingsIcon className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+              <span>C2 & Settings</span>
+            </button>
 
-          <button
-            onClick={() => setSettingsOpen(true)}
-            className="btn-instrument"
-            title="Configure C2 Webhook Relay & Sensitivity Parameters"
-          >
-            <SettingsIcon className="w-3.5 h-3.5 text-slate-400" />
-            <span>C2 & Settings</span>
-          </button>
-
-          <button
-            onClick={handleClearAll}
-            disabled={isClearing || processedEvents.length === 0}
-            className="btn-instrument !text-rose-500 dark:!text-rose-400 hover:!border-rose-500/40"
-          >
-            {isClearing ? "Clearing..." : "Clear Alerts"}
-          </button>
-        </div>
-      </div>
+            <button
+              type="button"
+              onClick={handleClearAll}
+              disabled={isClearing || processedEvents.length === 0}
+              className="ui-btn-danger ui-btn-compact"
+            >
+              {isClearing ? "Clearing..." : "Clear Alerts"}
+            </button>
+          </>
+        }
+      />
 
       {actionError && (
-        <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300">
-          <span>{actionError}</span>
-          <button type="button" onClick={() => setActionError("")} className="font-semibold underline underline-offset-2 cursor-pointer">Dismiss</button>
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-[var(--r-panel)] border border-[var(--signal-border)] bg-[var(--signal-soft)] px-3.5 py-2.5 text-xs text-[var(--signal)]"
+        >
+          <span className="font-medium">{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError("")}
+            className="font-semibold underline underline-offset-2 cursor-pointer"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 
       {/* Categorized Tabs Bar */}
-      <div className="flex items-center gap-2 border-b border-slate-200/80 dark:border-white/10 overflow-x-auto pb-1">
+      <div className="ui-tabs">
         {[
-          { id: "all", label: "All Alerts", count: tabCounts.all, icon: BellIcon, color: "slate" },
-          { id: "watchlist", label: "Watchlist Matches", count: tabCounts.watchlist, icon: CrosshairIcon, color: "rose" },
-          { id: "intrusions", label: "Intrusions", count: tabCounts.intrusions, icon: AlertTriangleIcon, color: "red" },
-          { id: "exits", label: "Exits", count: tabCounts.exits, icon: ShieldCheckIcon, color: "amber" },
-          { id: "system", label: "System", count: tabCounts.system, icon: SparkIcon, color: "blue" },
+          { id: "all", label: "All Alerts", count: tabCounts.all, icon: BellIcon },
+          { id: "watchlist", label: "Watchlist Matches", count: tabCounts.watchlist, icon: CrosshairIcon },
+          { id: "intrusions", label: "Intrusions", count: tabCounts.intrusions, icon: AlertTriangleIcon },
+          { id: "exits", label: "Exits", count: tabCounts.exits, icon: ShieldCheckIcon },
+          { id: "system", label: "System", count: tabCounts.system, icon: SparkIcon },
         ].map((tab) => {
           const isActive = activeTab === tab.id;
           const Icon = tab.icon;
           return (
             <button
+              type="button"
               key={tab.id}
               onClick={() => setActiveTab(tab.id as AlertTab)}
-              className={isActive ? "btn-instrument-active" : "btn-instrument"}
+              aria-pressed={isActive}
+              className={`ui-tab ${isActive ? "active" : ""}`}
             >
               <Icon className="w-3.5 h-3.5" />
               <span>{tab.label}</span>
               <span
-                className={`rounded px-1.5 py-0.2 text-[10px] font-mono font-bold ${
+                className={`ui-badge ${
                   isActive
-                    ? "bg-white/25 text-white"
+                    ? "ui-badge-accent"
                     : tab.count > 0
-                    ? "bg-slate-200 dark:bg-white/10 text-slate-800 dark:text-slate-200"
-                    : "bg-slate-100 dark:bg-white/5 text-slate-400"
+                    ? ""
+                    : "opacity-75"
                 }`}
               >
                 {tab.count}
@@ -352,23 +380,23 @@ export function Alerts() {
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="panel p-3 flex flex-wrap items-center gap-3">
+      <div className="ui-panel p-3 flex flex-col md:flex-row md:items-center gap-2.5">
         <div className="flex-1 min-w-[200px]">
           <input
             type="text"
             placeholder="Search alerts by suspect, track ID, camera, or rule..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full bg-slate-50 dark:bg-black/30 border border-slate-200 dark:border-white/10 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-indigo-500"
+            className="ui-input"
           />
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">
           <select
             value={selectedCamera}
             onChange={(e) => setSelectedCamera(e.target.value)}
             aria-label="Filter by camera feed"
-            className="btn-instrument cursor-pointer"
+            className="ui-select !w-auto min-w-[160px] cursor-pointer"
           >
             <option value="all">All Cameras ({cameras.length})</option>
             {cameras.map((c) => (
@@ -382,7 +410,7 @@ export function Alerts() {
             value={threatFilter}
             onChange={(e) => setThreatFilter(e.target.value)}
             aria-label="Filter by threat priority"
-            className="btn-instrument cursor-pointer"
+            className="ui-select !w-auto min-w-[140px] cursor-pointer"
           >
             <option value="all">All Priorities</option>
             <option value="CRITICAL">Critical Only</option>
@@ -396,31 +424,39 @@ export function Alerts() {
       {/* Events List */}
       <div className="space-y-2.5">
         {isLoading ? (
-          <div className="py-16 text-center text-xs text-slate-400 dark:text-slate-500 font-medium">
+          <div className="ui-panel py-16 text-center text-xs text-[var(--ink-muted)] font-medium">
             Loading operational activity feed...
           </div>
         ) : isError ? (
-          <div className="panel border-amber-500/30 bg-amber-500/5 p-12 text-center">
-            <h3 className="text-sm font-semibold text-amber-900 dark:text-amber-200">Alerts are unavailable</h3>
-            <p className="mx-auto mt-2 max-w-sm text-xs text-amber-700 dark:text-amber-300">The activity feed could not be loaded. Your filters are still here.</p>
-            <button type="button" onClick={() => void refetch()} className="mt-4 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white dark:bg-white dark:text-slate-950 cursor-pointer">Try again</button>
+          <div className="ui-panel border-[var(--warn-border)] bg-[var(--warn-soft)] p-10 text-center">
+            <h3 className="text-sm font-semibold text-[var(--ink-strong)]">Alerts are unavailable</h3>
+            <p className="mx-auto mt-2 max-w-sm text-xs text-[var(--ink)]">
+              The activity feed could not be loaded. Your filters are still here.
+            </p>
+            <button
+              type="button"
+              onClick={() => void refetch()}
+              className="ui-btn-primary mt-4"
+            >
+              Try again
+            </button>
           </div>
         ) : filteredEvents.length === 0 ? (
-          <div className="panel p-12 text-center space-y-2">
-            <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 mb-1 border border-emerald-200 dark:border-emerald-900/50">
+          <div className="ui-panel p-12 text-center space-y-2">
+            <div className="inline-flex h-10 w-10 items-center justify-center rounded-[var(--r-control)] bg-[var(--ok-soft)] text-[var(--ok)] mb-1 border border-[var(--ok-border)]">
               <ShieldCheckIcon className="w-5 h-5" />
             </div>
-            <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+            <h3 className="text-sm font-semibold text-[var(--ink-strong)]">
               No Matching Events
             </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+            <p className="text-xs text-[var(--ink-muted)] max-w-sm mx-auto">
               {activeTab === "all"
                 ? "No events match the current view."
                 : `No events currently match the selected "${activeTab}" filter.`}
             </p>
           </div>
         ) : (
-          filteredEvents.map(({ event: ev, count, latestTime }) => {
+          filteredEvents.map(({ event: ev, ids, count, latestTime }) => {
             const rawType = (ev.event_type || "").toLowerCase();
             const isWatchlist = rawType.includes("watchlist") || rawType.includes("suspect");
             const isIntrusion = rawType.includes("intrusion");
@@ -432,92 +468,87 @@ export function Alerts() {
 
             const camName = cameraMap.get(ev.camera_id) || `Camera ${ev.camera_id.slice(0, 8)}`;
 
-            let borderStyle = "border-slate-200 dark:border-slate-800";
-            let badgeBg = "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300";
-            if (isCritical) {
-              borderStyle = "border-rose-300 dark:border-rose-900/60 bg-rose-50/30 dark:bg-rose-950/20";
-              badgeBg = "bg-rose-600 text-white shadow-[0_0_10px_rgba(225,29,72,0.5)]";
-            } else if (isIntrusion) {
-              borderStyle = "border-red-200 dark:border-red-900/40 bg-red-50/20 dark:bg-red-950/10";
-              badgeBg = "bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/50";
-            } else if (isExit) {
-              borderStyle = "border-amber-200/80 dark:border-amber-900/30 bg-amber-50/10 dark:bg-amber-950/10";
-              badgeBg = "bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900/50";
-            }
+            const rowTone = isCritical
+              ? "border-[var(--signal-border)] bg-[var(--bg-elevated)]"
+              : isIntrusion
+              ? "border-[var(--signal-border)] bg-[var(--bg-surface)]"
+              : isExit
+              ? "border-[var(--warn-border)] bg-[var(--bg-surface)]"
+              : "border-[var(--line)] bg-[var(--bg-surface)]";
+
+            const badgeTone = isCritical || isIntrusion
+              ? "ui-badge-signal"
+              : isExit
+              ? "ui-badge-warn"
+              : "";
+
+            const indicatorTone = isCritical || isIntrusion
+              ? "bg-[var(--signal)]"
+              : isExit
+              ? "bg-[var(--warn)]"
+              : "bg-[var(--ink-subtle)]";
 
             return (
               <div
                 key={ev.id}
-                className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border p-3.5 transition-all shadow-xs ${borderStyle}`}
+                className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-[var(--r-panel)] border p-3.5 transition-colors ${rowTone}`}
               >
-                <div className="flex items-start gap-3.5">
-                  <div className="mt-0.5 flex-shrink-0">
-                    {isCritical ? (
-                      <span className="relative flex h-3 w-3">
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
-                        <span className="relative inline-flex rounded-full h-3 w-3 bg-rose-600" />
-                      </span>
-                    ) : isIntrusion ? (
-                      <span className="h-2.5 w-2.5 rounded-full bg-red-500 inline-block" />
-                    ) : isExit ? (
-                      <span className="h-2.5 w-2.5 rounded-full bg-amber-500 inline-block" />
-                    ) : (
-                      <span className="h-2.5 w-2.5 rounded-full bg-slate-400 inline-block" />
-                    )}
+                <div className="flex items-start gap-3.5 min-w-0">
+                  <div className="mt-1.5 shrink-0">
+                    <span className={`inline-block h-2.5 w-2.5 rounded-full ${indicatorTone}`} />
                   </div>
 
                   {(ev.crop_url || ev.snapshot_url) && (
                     <button
                       type="button"
                       onClick={() => setSelectedEvidenceEvent(ev)}
-                      className="group relative flex-shrink-0 h-12 w-12 rounded-xl overflow-hidden border border-slate-200 dark:border-white/10 bg-black/60 shadow-xs cursor-pointer hover:border-indigo-500 transition-colors"
+                      className="ui-optical-well group relative shrink-0 h-12 w-12 cursor-pointer hover:border-[var(--accent)] transition-colors"
                       title="Inspect Forensic Evidence"
                     >
                       <img
                         src={base(ev.crop_url || ev.snapshot_url!)}
                         alt="Evidence thumbnail"
-                        className="h-full w-full object-cover group-hover:scale-110 transition-transform"
+                        className="h-full w-full object-cover"
                       />
-                      <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity text-white">
+                      <div className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity text-white">
                         <ImageIcon className="w-3.5 h-3.5" />
                       </div>
                     </button>
                   )}
 
-                  <div className="space-y-1">
+                  <div className="space-y-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${badgeBg}`}>
+                      <span className={`ui-badge ${badgeTone}`}>
                         {(ev.event_type || "incident").replace(/_/g, " ")}
                       </span>
 
                       {count > 1 && (
-                        <span className="rounded-md bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 px-1.5 py-0.5 text-[10px] font-mono font-bold border border-slate-300/50 dark:border-white/10">
+                        <span className="ui-badge">
                           ×{count} occurrences
                         </span>
                       )}
 
-                      <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1">
-                        <VideoIcon className="w-3.5 h-3.5 text-slate-400" />
+                      <span className="text-xs font-semibold text-[var(--ink-strong)] inline-flex items-center gap-1">
+                        <VideoIcon className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
                         {camName}
                       </span>
 
                       {ev.zone_id && (
-                        <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.2 text-[10px] font-mono text-slate-600 dark:text-slate-400">
+                        <span className="ui-badge">
                           Zone: {ev.zone_id}
                         </span>
                       )}
 
                       {ev.track_id !== undefined && (
-                        <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.2 text-[10px] font-mono text-slate-600 dark:text-slate-400">
+                        <span className="ui-badge">
                           Track #{ev.track_id}
                         </span>
                       )}
                     </div>
 
-                    {/* Explanatory description / suspect callout */}
-                    <div className="text-xs text-slate-600 dark:text-slate-300">
+                    <div className="text-xs text-[var(--ink)]">
                       {isWatchlist && ev.explanation?.suspect_name ? (
-                        <span className="font-bold text-rose-700 dark:text-rose-400 text-sm">
+                        <span className="font-bold text-[var(--signal)] text-[13px]">
                           TARGET IDENTIFIED: [{ev.explanation.suspect_name}]
                         </span>
                       ) : (
@@ -526,7 +557,7 @@ export function Alerts() {
                     </div>
 
                     {ev.explanation && (
-                      <div className="flex items-center gap-3 text-[11px] text-slate-400 dark:text-slate-500 font-mono">
+                      <div className="flex items-center gap-3 text-[11px] text-[var(--ink-muted)] font-mono">
                         {ev.confidence !== undefined && (
                           <span>Confidence: {Math.round(ev.confidence * 100)}%</span>
                         )}
@@ -536,25 +567,27 @@ export function Alerts() {
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between sm:justify-end gap-3 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 dark:border-slate-800">
-                  <span className="text-xs font-mono text-slate-400 dark:text-slate-500 whitespace-nowrap">
+                <div className="flex items-center justify-between sm:justify-end gap-2.5 pt-2 sm:pt-0 border-t sm:border-t-0 border-[var(--line)] shrink-0">
+                  <span className="text-xs font-mono text-[var(--ink-muted)] whitespace-nowrap">
                     {formatTime(latestTime)}
                   </span>
 
                   {(ev.snapshot_url || ev.crop_url) && (
                     <button
+                      type="button"
                       onClick={() => setSelectedEvidenceEvent(ev)}
-                      className="btn-instrument !h-7 !px-2.5"
+                      className="ui-btn ui-btn-compact"
                       title="View forensic snapshots and target crop"
                     >
-                      <ImageIcon className="w-3.5 h-3.5 text-indigo-400" />
+                      <ImageIcon className="w-3.5 h-3.5 text-[var(--accent)]" />
                       <span>Evidence</span>
                     </button>
                   )}
 
                   <button
-                    onClick={() => handleAcknowledge(ev.id)}
-                    className="btn-instrument !h-7 !px-2.5"
+                    type="button"
+                    onClick={() => handleAcknowledge(ids)}
+                    className="ui-btn ui-btn-compact"
                     title="Dismiss alert"
                   >
                     Acknowledge

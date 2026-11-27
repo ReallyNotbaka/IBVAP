@@ -14,6 +14,7 @@ import contextlib
 import hashlib
 import time
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urlparse, urlunparse
 
 import av
@@ -203,10 +204,10 @@ def probe_url(
             for frame in packet.decode():
                 t0 = time.monotonic()
                 preview_b64: str | None = None
+                arr: Any = None
                 try:
                     arr = frame.to_ndarray(format="rgb24")
-                    sample = arr[::16, ::16]
-                    h = hashlib.sha256(memoryview(sample).cast("B")[:4096]).hexdigest()[:16]
+                    h = hashlib.sha256(arr[::16, ::16].tobytes()[:4096]).hexdigest()[:16]
                     if not frames:
                         bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
                         if bgr.shape[1] > 640:
@@ -218,7 +219,7 @@ def probe_url(
                             preview_b64 = f"data:image/jpeg;base64,{b64_str}"
                 except Exception:
                     try:
-                        h = hashlib.sha256(arr.tobytes()[:4096]).hexdigest()[:16]
+                        h = hashlib.sha256(arr.tobytes()[:4096]).hexdigest()[:16] if arr is not None else "nohash"
                     except Exception:
                         h = "nohash"
                 dt = (time.monotonic() - t0) * 1000

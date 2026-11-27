@@ -107,7 +107,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         for cam_id in list(_CAMERAS):
             try:
-                _stop_worker(cam_id)
+                await asyncio.to_thread(_stop_worker, cam_id)
             except Exception:
                 logging.getLogger(__name__).warning("worker stop failed", extra={"camera_id": cam_id}, exc_info=True)
         await dispose_engine()
@@ -165,6 +165,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return {k: _sanitize_for_json(v) for k, v in value.items()}
         if isinstance(value, (list, tuple)):
             return [_sanitize_for_json(v) for v in value]
+        if isinstance(value, BaseException):
+            return str(value)
         return value
 
     def _http_exception_envelope(request: Request, exc: StarletteHTTPException) -> JSONResponse:

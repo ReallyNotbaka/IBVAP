@@ -419,43 +419,45 @@ class MiniPipeline:
                 for trk_id, face_info in link_synthetic_tracks(face_candidate_tracks, self.last_faces).items():
                     assignments.setdefault(trk_id, face_info)
                 wl_store = get_watchlist_store()
-                crop_frame = getattr(self, "_last_face_frame", infer_frame)
-                track_by_id = {t.track_id: t for t in self.tracker.tracks.values()}
-                for trk_id, face_info in assignments.items():
-                    target_track = track_by_id.get(trk_id)
-                    if target_track is None:
-                        continue
-                    # Check locked state
-                    is_locked = getattr(target_track, "identity_locked", False)
-                    # For locked tracks, poll at a lower cadence (every 30 frames) to allow periodic re-verification
-                    # For unlocked tracks, check at most once every 6 frames
-                    last_bio = getattr(target_track, "last_bio_frame", -999)
-                    cadence = 30 if is_locked else 6
-                    if last_bio >= 0 and (self.frame_idx - last_bio) < cadence:
-                        continue
-                    raw_f = face_info.get("_raw")
-                    if raw_f is not None and getattr(getattr(raw_f, "quality", None), "passed", True):
-                        target_track.last_bio_frame = self.frame_idx
-                        # Duck-typed recognizer (FaceRecognizer or test double sharing its protocol).
-                        aligned = self.face_recognizer.align_crop(crop_frame, raw_f)  # pyright: ignore[reportAttributeAccessIssue]
-                        feat = self.face_recognizer.extract_feature(aligned).flatten()  # pyright: ignore[reportAttributeAccessIssue]
-                        match = wl_store.identify(feat)
-                        if match is not None:
-                            confirmed = target_track.record_biometric_match(
-                                entry_id=match.entry_id,
-                                name=match.name,
-                                score=match.score,
-                                tier=match.tier,
-                                threat_level=match.threat_level,
-                            )
-                            # Only credit the sighting if the track is locked
-                            # to this entry_id (protects against A-locked/B-match).
-                            if (
-                                confirmed
-                                and target_track.identity
-                                and target_track.identity.get("entry_id") == match.entry_id
-                            ):
-                                wl_store.record_sighting(match.entry_id, time.time())
+                has_faces_fn = getattr(wl_store, "has_face_targets", None)
+                if has_faces_fn is None or has_faces_fn():
+                    crop_frame = getattr(self, "_last_face_frame", infer_frame)
+                    track_by_id = {t.track_id: t for t in self.tracker.tracks.values()}
+                    for trk_id, face_info in assignments.items():
+                        target_track = track_by_id.get(trk_id)
+                        if target_track is None:
+                            continue
+                        # Check locked state
+                        is_locked = getattr(target_track, "identity_locked", False)
+                        # For locked tracks, poll at a lower cadence (every 30 frames) to allow periodic re-verification
+                        # For unlocked tracks, check at most once every 6 frames
+                        last_bio = getattr(target_track, "last_bio_frame", -999)
+                        cadence = 30 if is_locked else 6
+                        if last_bio >= 0 and (self.frame_idx - last_bio) < cadence:
+                            continue
+                        raw_f = face_info.get("_raw")
+                        if raw_f is not None and getattr(getattr(raw_f, "quality", None), "passed", True):
+                            target_track.last_bio_frame = self.frame_idx
+                            # Duck-typed recognizer (FaceRecognizer or test double sharing its protocol).
+                            aligned = self.face_recognizer.align_crop(crop_frame, raw_f)  # pyright: ignore[reportAttributeAccessIssue]
+                            feat = self.face_recognizer.extract_feature(aligned).flatten()  # pyright: ignore[reportAttributeAccessIssue]
+                            match = wl_store.identify(feat)
+                            if match is not None:
+                                confirmed = target_track.record_biometric_match(
+                                    entry_id=match.entry_id,
+                                    name=match.name,
+                                    score=match.score,
+                                    tier=match.tier,
+                                    threat_level=match.threat_level,
+                                )
+                                # Only credit the sighting if the track is locked
+                                # to this entry_id (protects against A-locked/B-match).
+                                if (
+                                    confirmed
+                                    and target_track.identity
+                                    and target_track.identity.get("entry_id") == match.entry_id
+                                ):
+                                    wl_store.record_sighting(match.entry_id, time.time())
             except Exception:
                 pass
 
@@ -480,11 +482,15 @@ class MiniPipeline:
                     ):
                         prev.identity = None
                         prev.identity_locked = False
+                        prev.match_history.clear()
+                        prev.last_bio_frame = -999
                         self.watchlist_alerted_tracks.discard(prev.track_id)
                         seen_wl[eid] = trk
                     else:
                         trk.identity = None
                         trk.identity_locked = False
+                        trk.match_history.clear()
+                        trk.last_bio_frame = -999
                         self.watchlist_alerted_tracks.discard(trk.track_id)
                 else:
                     seen_wl[eid] = trk
@@ -505,7 +511,7 @@ class MiniPipeline:
         zone_id = zone.id
         zone_name = zone.name
         is_line_zone = getattr(zone, "is_line", False)
-        if zone_id != DEFAULT_ZONE.id:
+        if zone.enabled and not is_line_zone and zone_id != DEFAULT_ZONE.id:
             # Mirror the active zone into the rule engine only when it changed,
             # instead of rebuilding the list/dict wrapper every frame. The
             # stored dict keeps a reference to the live polygon list, so
@@ -515,14 +521,20 @@ class MiniPipeline:
             try:
                 from ibvap.core.dispatcher import get_settings
 
-                settings_loiter_cd = get_settings().loiter_cooldown_seconds
+                settings_loiter_cd = max(1.0, float(get_settings().loiter_cooldown_seconds))
                 self.rule_engine.cooldown_seconds = settings_loiter_cd
             except Exception:
                 pass
 
             if self._rule_zone_id != zone_id or not cached_zones or cached_zones[0].get("polygon") is not zone.polygon:
                 self.rule_engine.zones = [{"id": zone_id, "polygon": zone.polygon}]
+                self.rule_engine._loiter_state.clear()
                 self._rule_zone_id = zone_id
+                self.alerted_tracks.clear()
+                self._track_outside_count.clear()
+                self._active_line_intruders.clear()
+                self._line_miss_count.clear()
+                self._unseen_streak.clear()
             for trk in tracks:
                 for rule_event in self.rule_engine.check_zones(trk.track_id, trk.footpoint, now_ts):
                     event = {
@@ -577,7 +589,7 @@ class MiniPipeline:
                 if trk.track_id not in self.alerted_tracks and (now_ts - last_alert) >= 8.0:
                     self.alerted_tracks.add(trk.track_id)
                     self._last_intrusion_alert_time[(zone_id, trk.track_id)] = now_ts
-                    dedup = f"{camera_id}:{zone_id}:{trk.track_id}:{stream_epoch}:{int(now_ts // 10)}"
+                    dedup = f"{camera_id}:{zone_id}:{trk.track_id}:{stream_epoch}:{int(now_ts // 8)}"
                     rule_name = "tripwire_line_crossing" if is_line else "restricted_zone_intrusion"
                     observed_desc = (
                         f"track {trk.track_id} crossed perimeter line"
@@ -618,7 +630,7 @@ class MiniPipeline:
                         last_exit = self._last_exit_alert_time.get((zone_id, trk.track_id), 0.0)
                         if (now_ts - last_exit) >= 3.0:
                             self._last_exit_alert_time[(zone_id, trk.track_id)] = now_ts
-                            dedup = f"{camera_id}:{zone_id}:exit:{trk.track_id}:{stream_epoch}:{int(now_ts // 10)}"
+                            dedup = f"{camera_id}:{zone_id}:exit:{trk.track_id}:{stream_epoch}:{int(now_ts // 3)}"
                             is_line = is_line_zone
                             rule_name = "tripwire_line_exit" if is_line else "restricted_zone_exit"
                             observed_desc = (
@@ -649,6 +661,69 @@ class MiniPipeline:
                                 primary_event = ev_exit
                 else:
                     self._track_outside_count[trk.track_id] = 0
+
+        # Handle explicit terminations FIRST so purged alerted tracks still emit
+        # their zone_exit/target_lost event using term.bbox_norm before streak eviction.
+        for term in terminated:
+            was_zone_alerted = term.track_id in self.alerted_tracks
+            self.alerted_tracks.discard(term.track_id)
+            self.watchlist_alerted_tracks.discard(term.track_id)
+            self._active_line_intruders.discard(term.track_id)
+            self._track_outside_count.pop(term.track_id, None)
+            self._unseen_streak.pop(term.track_id, None)
+            self._line_miss_count.pop(term.track_id, None)
+
+            if was_zone_alerted:
+                ev_end = self._end_presence_event(
+                    track_id=term.track_id,
+                    bbox_norm=term.bbox_norm,
+                    confidence=term.confidence,
+                    camera_id=camera_id,
+                    stream_epoch=stream_epoch,
+                    zone=zone,
+                    zone_id=zone_id,
+                    zone_name=zone_name,
+                    is_line_zone=is_line_zone,
+                    model_id=model_id,
+                    now_ts=now_ts,
+                )
+                if ev_end is not None:
+                    transactional_write(
+                        ev_end,
+                        dedup_key=f"{camera_id}:{zone_id}:exit:{term.track_id}:{stream_epoch}:{int(now_ts // 3)}",
+                    )
+                    self.events_created += 1
+                    if primary_event is None:
+                        primary_event = ev_end
+
+            # FOV exit for confirmed tracks (only when explicitly enabled)
+            if self.enable_fov_events:
+                last_fov_exit = self._last_exit_alert_time.get((-1, term.track_id), 0.0)
+                if term.hits >= 3 and term.confidence >= 0.45 and (now_ts - last_fov_exit) >= 3.0:
+                    self._last_exit_alert_time[(-1, term.track_id)] = now_ts
+                    dedup = f"{camera_id}:exited:{term.track_id}:{stream_epoch}"
+                    ev_exit = {
+                        "camera_id": camera_id,
+                        "stream_epoch": stream_epoch,
+                        "event_type": "target_exited",
+                        "zone_id": zone_id,
+                        "track_id": term.track_id,
+                        "bbox_norm": term.bbox_norm,
+                        "confidence": term.confidence,
+                        "explanation": {
+                            "rule": "target_exited_fov",
+                            "zone": zone_name,
+                            "observed": f"{term.class_name} #{term.track_id} exited camera field of view",
+                            "threshold": "fov_exit",
+                        },
+                        "model_id": model_id,
+                    }
+                    transactional_write(ev_exit, dedup_key=dedup)
+                    self.events_created += 1
+                    if primary_event is None:
+                        primary_event = ev_exit
+
+            self.prune_track(term.track_id)
 
         # Presence continuity requires visibility: an alerted track unseen for
         # more than 3 sampled frames (the tracker's visible-hide threshold)
@@ -686,7 +761,7 @@ class MiniPipeline:
             if ev_end is None:
                 continue
             transactional_write(
-                ev_end, dedup_key=f"{camera_id}:{zone_id}:exit:{tid}:{stream_epoch}:{int(now_ts // 10)}"
+                ev_end, dedup_key=f"{camera_id}:{zone_id}:exit:{tid}:{stream_epoch}:{int(now_ts // 3)}"
             )
             self.events_created += 1
             if primary_event is None:
@@ -758,70 +833,6 @@ class MiniPipeline:
                 self.events_created += 1
                 if primary_event is None:
                     primary_event = ev_watchlist
-
-        # 4. Target exited FOV / Zone Exit on Termination
-        for term in terminated:
-            was_zone_alerted = term.track_id in self.alerted_tracks
-            self.alerted_tracks.discard(term.track_id)
-            self.watchlist_alerted_tracks.discard(term.track_id)
-            self._active_line_intruders.discard(term.track_id)
-            self._track_outside_count.pop(term.track_id, None)
-            self._unseen_streak.pop(term.track_id, None)
-            self._line_miss_count.pop(term.track_id, None)
-
-            # Safety net (visibility expiry above normally reports first):
-            # last-known position decides exit vs lost.
-            if was_zone_alerted:
-                ev_end = self._end_presence_event(
-                    track_id=term.track_id,
-                    bbox_norm=term.bbox_norm,
-                    confidence=term.confidence,
-                    camera_id=camera_id,
-                    stream_epoch=stream_epoch,
-                    zone=zone,
-                    zone_id=zone_id,
-                    zone_name=zone_name,
-                    is_line_zone=is_line_zone,
-                    model_id=model_id,
-                    now_ts=now_ts,
-                )
-                if ev_end is not None:
-                    transactional_write(
-                        ev_end,
-                        dedup_key=f"{camera_id}:{zone_id}:exit:{term.track_id}:{stream_epoch}:{int(now_ts // 10)}",
-                    )
-                    self.events_created += 1
-                    if primary_event is None:
-                        primary_event = ev_end
-
-            # FOV exit for confirmed tracks (only when explicitly enabled)
-            if self.enable_fov_events:
-                last_fov_exit = self._last_exit_alert_time.get((-1, term.track_id), 0.0)
-                if term.hits >= 3 and term.confidence >= 0.45 and (now_ts - last_fov_exit) >= 3.0:
-                    self._last_exit_alert_time[(-1, term.track_id)] = now_ts
-                    dedup = f"{camera_id}:exited:{term.track_id}:{stream_epoch}"
-                    ev_exit = {
-                        "camera_id": camera_id,
-                        "stream_epoch": stream_epoch,
-                        "event_type": "target_exited",
-                        "zone_id": zone_id,
-                        "track_id": term.track_id,
-                        "bbox_norm": term.bbox_norm,
-                        "confidence": term.confidence,
-                        "explanation": {
-                            "rule": "target_exited_fov",
-                            "zone": zone_name,
-                            "observed": f"{term.class_name} #{term.track_id} exited camera field of view",
-                            "threshold": "fov_exit",
-                        },
-                        "model_id": model_id,
-                    }
-                    transactional_write(ev_exit, dedup_key=dedup)
-                    self.events_created += 1
-                    if primary_event is None:
-                        primary_event = ev_exit
-
-            self.prune_track(term.track_id)
 
         self.frame_idx += 1
         return primary_event
@@ -961,5 +972,5 @@ class MiniPipeline:
             ],
             "faces": self.last_faces,
             "frame_at": time.time(),
-            "runtime": getattr(self.detector, "runtime", "mock"),
+            "runtime": getattr(self, "runtime", getattr(self.detector, "runtime", "mock")),
         }

@@ -1,5 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import "@fontsource-variable/archivo";
+import "@fontsource-variable/chivo-mono";
 import App from "./App";
 import "./index.css";
 

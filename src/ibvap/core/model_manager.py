@@ -6,6 +6,7 @@ import gc
 import logging
 import threading
 import time
+import uuid
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -122,11 +123,11 @@ class ThreadSafeDetectorHandle:
         except Exception as ex:
             logger.warning("Pre-warm dummy inference on new detector failed: %s", ex)
 
-        # Acquire exclusive write lock: wait for all in-flight inferences to drain
+        # Acquire exclusive write lock: wait for all in-flight writers & inferences to drain
         with self._cond:
-            self._is_writing = True
-            while self._active_readers > 0:
+            while self._is_writing or self._active_readers > 0:
                 self._cond.wait()
+            self._is_writing = True
 
             old_detector = self._detector
             self._detector = new_detector
@@ -204,9 +205,12 @@ class ModelDownloadManager:
         meta = YOLO_MODELS_MANIFEST.get(model_name)
         filename = meta["filename"] if meta else f"{model_name}.onnx"
         target = self.models_dir / filename
-        tmp = target.with_suffix(".tmp")
-        tmp.write_bytes(content)
-        tmp.replace(target)
+        tmp = target.with_name(f"{target.name}.{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            tmp.write_bytes(content)
+            tmp.replace(target)
+        finally:
+            tmp.unlink(missing_ok=True)
 
         prog = self.get_or_create_progress(model_name)
         prog.status = "ready"
@@ -223,18 +227,22 @@ class ModelDownloadManager:
         filename = meta["filename"] if meta else f"{model_name}.onnx"
         target = self.models_dir / filename
         with self._lock:
+            prog = self._progress.get(model_name)
+            if prog is not None and prog.status in {"downloading", "verifying"}:
+                raise ValueError(f"Cannot delete weights for '{model_name}' while download is in progress.")
             self._progress.pop(model_name, None)
         if target.exists():
             try:
                 target.unlink(missing_ok=True)
                 return True
             except OSError:
-                import gc
-
                 gc.collect()
                 time.sleep(0.05)
-                target.unlink(missing_ok=True)
-                return True
+                try:
+                    target.unlink(missing_ok=True)
+                    return True
+                except OSError as exc:
+                    raise ValueError(f"Failed to delete model file '{filename}': {exc}") from exc
         return False
 
     async def start_download(self, model_name: str, url: str | None = None) -> None:
@@ -244,7 +252,7 @@ class ModelDownloadManager:
 
         download_url = url or meta["download_url"]
         target = self.models_dir / meta["filename"]
-        tmp = target.with_suffix(".tmp")
+        tmp = target.with_name(f"{target.name}.{uuid.uuid4().hex[:8]}.tmp")
 
         prog = self.get_or_create_progress(model_name)
         prog.status = "downloading"
@@ -310,23 +318,26 @@ _GLOBAL_MODEL_REGISTRY: ModelRegistry | None = None
 _GLOBAL_DOWNLOAD_MANAGER: ModelDownloadManager | None = None
 
 
+# Guards singleton initialization across concurrent threads.
+_SHARED_HANDLE_LOCK = threading.Lock()
+
+
 def get_model_registry() -> ModelRegistry:
     global _GLOBAL_MODEL_REGISTRY
     if _GLOBAL_MODEL_REGISTRY is None:
-        _GLOBAL_MODEL_REGISTRY = ModelRegistry()
+        with _SHARED_HANDLE_LOCK:
+            if _GLOBAL_MODEL_REGISTRY is None:
+                _GLOBAL_MODEL_REGISTRY = ModelRegistry()
     return _GLOBAL_MODEL_REGISTRY
 
 
 def get_download_manager() -> ModelDownloadManager:
     global _GLOBAL_DOWNLOAD_MANAGER
     if _GLOBAL_DOWNLOAD_MANAGER is None:
-        _GLOBAL_DOWNLOAD_MANAGER = ModelDownloadManager()
+        with _SHARED_HANDLE_LOCK:
+            if _GLOBAL_DOWNLOAD_MANAGER is None:
+                _GLOBAL_DOWNLOAD_MANAGER = ModelDownloadManager()
     return _GLOBAL_DOWNLOAD_MANAGER
-
-
-# Guards shared-handle first-use: without it two workers racing on a cold
-# start each build a private session (per-camera model copies, GPU waste).
-_SHARED_HANDLE_LOCK = threading.Lock()
 
 
 def get_shared_detector_handle() -> ThreadSafeDetectorHandle:

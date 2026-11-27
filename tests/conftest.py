@@ -76,6 +76,7 @@ def _isolate_route_state() -> Iterator[None]:
     uploads_snapshot = copy.deepcopy(_uploads._UPLOADS)
     sites_snapshot = copy.deepcopy(_sites._SITES)
     pipelines_before = set(SW._ACTIVE_PIPELINES)
+    workers_before = set(SW._WORKERS)
     with _outbox._LOCK:
         events_snapshot = copy.deepcopy(_outbox._EVENTS)
         outbox_snapshot = copy.deepcopy(_outbox._OUTBOX)
@@ -85,6 +86,8 @@ def _isolate_route_state() -> Iterator[None]:
     try:
         yield
     finally:
+        for added_worker in set(SW._WORKERS) - workers_before:
+            SW._stop_worker(added_worker)
         SW._CAMERAS.clear()
         SW._CAMERAS.update(cameras_snapshot)
         SW._STATE_MACHINES.clear()

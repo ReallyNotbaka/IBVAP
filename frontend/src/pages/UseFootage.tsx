@@ -1,17 +1,25 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { createCamera, finalizeUpload, uploadFootage } from "../lib/api";
-import { UploadIcon } from "../components/Icons";
+import { UploadIcon, VideoIcon } from "../components/Icons";
 
 export function UseFootage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [file, setFile] = useState<File | null>(null);
   const [customPath, setCustomPath] = useState("");
-  const [status, setStatus] = useState("Select a video file to analyze.");
+  const [status, setStatus] = useState("Select a video file or enter a local file path to analyze.");
   const [statusKind, setStatusKind] = useState<"info" | "error">("info");
   const [isBusy, setIsBusy] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
 
   async function handleUseFootage() {
     const cleanPath = customPath.trim().replace(/^["']|["']$/g, "").trim();
@@ -21,9 +29,14 @@ export function UseFootage() {
       return;
     }
 
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+
     if (cleanPath) {
       const supportedExtension = /\.(mp4|mov|avi|mkv|webm)$/i.test(cleanPath);
       if (!supportedExtension) {
+        abortRef.current = null;
         setStatusKind("error");
         setStatus("Enter a path to an MP4, MOV, AVI, MKV, or WEBM file.");
         return;
@@ -41,14 +54,20 @@ export function UseFootage() {
           endpoint: cleanPath,
           site_cidr_allowlist: [],
           temporary: true,
+          signal: ctrl.signal,
         });
         await queryClient.invalidateQueries({ queryKey: ["cameras"] });
         navigate("/");
       } catch (error) {
-        const message = error instanceof Error && error.message ? error.message : "Unable to use the selected footage.";
+        if (ctrl.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) {
+          return;
+        }
+        const message =
+          error instanceof Error && error.message ? error.message : "Unable to use the selected footage.";
         setStatusKind("error");
         setStatus(message);
       } finally {
+        if (abortRef.current === ctrl) abortRef.current = null;
         setIsBusy(false);
       }
       return;
@@ -56,6 +75,7 @@ export function UseFootage() {
 
     const supportedExtension = /\.(mp4|mov|avi|mkv|webm)$/i.test(file!.name);
     if (!supportedExtension) {
+      abortRef.current = null;
       setStatusKind("error");
       setStatus("Choose an MP4, MOV, AVI, MKV, or WEBM file.");
       return;
@@ -66,9 +86,9 @@ export function UseFootage() {
     setStatus("Uploading footage...");
 
     try {
-      const upload = await uploadFootage(file!);
+      const upload = await uploadFootage(file!, ctrl.signal);
       setStatus("Finalizing footage...");
-      const finalized = await finalizeUpload(upload.upload_id);
+      const finalized = await finalizeUpload(upload.upload_id, ctrl.signal);
       setStatus("Configuring footage source...");
 
       await createCamera({
@@ -79,88 +99,116 @@ export function UseFootage() {
         endpoint: finalized.path,
         site_cidr_allowlist: [],
         temporary: true,
+        signal: ctrl.signal,
       });
 
       await queryClient.invalidateQueries({ queryKey: ["cameras"] });
       navigate("/");
     } catch (error) {
-      const message = error instanceof Error && error.message ? error.message : "Unable to use the selected footage.";
+      if (ctrl.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) {
+        return;
+      }
+      const message =
+        error instanceof Error && error.message ? error.message : "Unable to use the selected footage.";
       setStatusKind("error");
       setStatus(message);
     } finally {
+      if (abortRef.current === ctrl) abortRef.current = null;
       setIsBusy(false);
     }
   }
 
   return (
-    <div className="flex-1 flex flex-col items-center justify-center min-h-[calc(100vh-5rem)] p-4 w-full">
-      <div className="liquid-glass-window w-full max-w-md p-7">
-        <h1 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-          Use video footage
-        </h1>
-        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-          Upload a recorded video clip or specify a local file path.
+    <div className="flex-1 flex flex-col items-center justify-center min-h-[calc(100vh-5.5rem)] p-4 w-full">
+      <div className="ui-panel-elevated w-full max-w-[460px] p-7 sm:p-8">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--r-control)] border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]">
+            <VideoIcon className="w-5 h-5" />
+          </div>
+          <div>
+            <h1 className="text-2xl font-bold tracking-[-0.025em] text-[var(--ink-strong)] leading-tight">
+              Use video footage
+            </h1>
+          </div>
+        </div>
+
+        <p className="mt-2.5 text-sm text-[var(--ink-muted)] leading-relaxed">
+          Upload a recorded clip or point the pipeline to a local video path for timeline scrubbing and rule playback.
         </p>
 
-        <label className="mt-4 block liquid-glass-input border-dashed p-4 text-xs text-slate-600 dark:text-slate-300 cursor-pointer hover:border-blue-400 transition-colors">
+        <label className={`mt-5 block rounded-[var(--r-control)] border border-dashed border-[var(--line-control)] bg-[var(--bg-recessed)] p-4 text-xs text-[var(--ink)] transition-colors ${isBusy ? "opacity-60 cursor-not-allowed" : "cursor-pointer hover:border-[var(--accent)]"}`}>
           <input
             type="file"
             accept=".mp4,.mov,.avi,.mkv,.webm,video/*"
+            disabled={isBusy}
             className="hidden"
             onChange={(event) => {
-              setFile(event.target.files?.[0] ?? null);
-              if (event.target.files?.[0]) setCustomPath("");
+              const nextFile = event.target.files?.[0];
+              if (!nextFile) return;
+              setFile(nextFile);
+              setCustomPath("");
               setStatusKind("info");
               setStatus("Ready to upload.");
             }}
           />
           <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 min-w-0">
-              <UploadIcon className="w-4 h-4 text-slate-400 flex-shrink-0" />
-              <span className="truncate">{file ? file.name : "Choose a video file (MP4, MOV, MKV)"}</span>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <UploadIcon className="w-4 h-4 text-[var(--ink-muted)] shrink-0" />
+              <span className="truncate font-medium">
+                {file ? file.name : "Choose a video file (MP4, MOV, MKV, AVI)"}
+              </span>
             </div>
-            <span className="liquid-glass-pill !h-7 !px-3 text-[11px] font-medium flex-shrink-0">
-              Browse
-            </span>
+            <span className="ui-btn ui-btn-compact shrink-0">Browse</span>
           </div>
         </label>
 
-        <div className="my-3.5 flex items-center gap-3">
-          <div className="flex-1 border-t border-slate-100 dark:border-white/10" />
-          <span className="text-[10px] uppercase tracking-wider text-slate-400 font-medium">or local path</span>
-          <div className="flex-1 border-t border-slate-100 dark:border-white/10" />
+        <div className="my-4 flex items-center gap-3">
+          <div className="flex-1 border-t border-[var(--line)]" />
+          <span className="text-xs font-medium text-[var(--ink-subtle)]">or local path</span>
+          <div className="flex-1 border-t border-[var(--line)]" />
         </div>
 
-        <input
-          type="text"
-          placeholder="path/to/footage.mp4"
-          value={customPath}
-          onChange={(e) => {
-            setCustomPath(e.target.value);
-            if (e.target.value) setFile(null);
-            setStatusKind("info");
-            setStatus("Ready to configure footage.");
-          }}
-          className="w-full liquid-glass-input px-3.5 py-2 text-xs font-mono text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none"
-        />
+        <div>
+          <label htmlFor="footage-local-path" className="block text-xs font-semibold text-[var(--ink)] mb-1.5">
+            Local file path
+          </label>
+          <input
+            id="footage-local-path"
+            type="text"
+            disabled={isBusy}
+            placeholder="path/to/footage.mp4"
+            value={customPath}
+            onChange={(e) => {
+              setCustomPath(e.target.value);
+              if (e.target.value) setFile(null);
+              setStatusKind("info");
+              setStatus("Ready to configure footage.");
+            }}
+            className="ui-input font-mono text-xs"
+          />
+        </div>
 
         <div
           role="status"
           aria-live="polite"
-          className={`mt-3 rounded-lg border px-3 py-2 text-xs ${
+          className={`mt-4 rounded-[var(--r-control)] border px-3.5 py-2.5 text-xs leading-relaxed ${
             statusKind === "error"
-              ? "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300"
-              : "border-slate-100 bg-slate-50 text-slate-500 dark:border-white/5 dark:bg-slate-950 dark:text-slate-400"
+              ? "border-[var(--signal-border)] bg-[var(--signal-soft)] text-[var(--signal)] font-medium"
+              : "border-[var(--line)] bg-[var(--bg-surface)] text-[var(--ink-muted)]"
           }`}
         >
           {status}
         </div>
 
-        <div className="mt-4 pt-3 border-t border-slate-100 dark:border-white/10 flex justify-end gap-2">
+        <div className="mt-5 pt-4 border-t border-[var(--line)] flex items-center justify-end gap-2">
           <button
             type="button"
-            onClick={() => navigate("/")}
-            className="ghost-button"
+            onClick={() => {
+              abortRef.current?.abort();
+              abortRef.current = null;
+              navigate("/");
+            }}
+            className="ui-btn ui-btn-ghost"
           >
             Cancel
           </button>
@@ -168,7 +216,7 @@ export function UseFootage() {
             type="button"
             onClick={handleUseFootage}
             disabled={(!file && !customPath.trim()) || isBusy}
-            className="liquid-glass-cta disabled:opacity-40"
+            className="ui-btn-primary"
           >
             {isBusy ? "Processing..." : statusKind === "error" ? "Try again" : "Use footage"}
           </button>

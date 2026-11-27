@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clientToNorm } from "./useCanvasCoords";
 
 export function pointToSegmentDistance(
@@ -49,6 +49,14 @@ export function useFenceDrawing({
 }) {
   const [hoverCoords, setHoverCoords] = useState<[number, number] | null>(null);
   const lastClickRef = useRef<{ time: number; x: number; y: number } | null>(null);
+  const prevLenRef = useRef(fencePoints.length);
+
+  useEffect(() => {
+    if (!fenceDrawing || fencePoints.length < prevLenRef.current) {
+      lastClickRef.current = null;
+    }
+    prevLenRef.current = fencePoints.length;
+  }, [fenceDrawing, fencePoints.length]);
 
   const handleFenceMouseMove = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
@@ -80,7 +88,7 @@ export function useFenceDrawing({
       if (lastClickRef.current) {
         const elapsed = now - lastClickRef.current.time;
         const dist = Math.hypot(nx - lastClickRef.current.x, ny - lastClickRef.current.y);
-        if (elapsed < 250 || dist < 0.015) {
+        if (elapsed < 250 && dist < 0.015) {
           return;
         }
       }

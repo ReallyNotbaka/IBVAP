@@ -110,6 +110,8 @@ def _check_host_and_port(parsed: urllib.parse.ParseResult, policy: SSRFPolicy) -
     except ValueError:
         literal_ip = None
     if literal_ip is not None:
+        if isinstance(literal_ip, ipaddress.IPv6Address) and literal_ip.ipv4_mapped:
+            literal_ip = literal_ip.ipv4_mapped
         if is_metadata_endpoint(host, str(literal_ip)):
             raise SSRFError("blocked_address", "Resolved address is blocked (metadata endpoint)")
         if (
@@ -128,7 +130,10 @@ def _check_host_and_port(parsed: urllib.parse.ParseResult, policy: SSRFPolicy) -
     # Deny sensitive ports by default; explicit policy.allowed_ports overrides.
     # When allowed_ports is None (legacy callers), fall back to _DEFAULT_ALLOWED_PORTS.
     effective_ports = policy.allowed_ports if policy.allowed_ports is not None else _DEFAULT_ALLOWED_PORTS
-    port = parsed.port
+    try:
+        port = parsed.port
+    except ValueError:
+        raise SSRFError("invalid_url", "Invalid port in endpoint URL") from None
     # if port not explicit, default ports are implied - check implicit?
     if port is not None and port not in effective_ports:
         raise SSRFError("blocked_port", "Port is not in allowlist")

@@ -5,16 +5,12 @@ export type TacticalVisionMode = "normal" | "white-hot" | "black-hot" | "ironbow
 export function getTacticalFilterStyle(mode: TacticalVisionMode): React.CSSProperties {
   switch (mode) {
     case "white-hot":
-      // Grayscale + boosted contrast + slight brightness
       return { filter: "grayscale(100%) contrast(220%) brightness(115%)" };
     case "black-hot":
-      // Inverted grayscale + boosted contrast
       return { filter: "grayscale(100%) invert(100%) contrast(220%) brightness(110%)" };
     case "ironbow":
-      // Ironbow FLIR palette via SVG filter
       return { filter: "url(#tactical-ironbow-filter) contrast(150%) brightness(105%)" };
     case "defog":
-      // Tactical CLAHE / Defog: high contrast + saturation + edge clarity
       return { filter: "contrast(180%) saturate(140%) brightness(105%)" };
     case "normal":
     default:
@@ -26,7 +22,6 @@ export const TacticalVisionSVGDefs = memo(function TacticalVisionSVGDefs() {
   return (
     <svg className="absolute w-0 h-0 pointer-events-none" aria-hidden="true">
       <defs>
-        {/* Ironbow false-color thermal simulation */}
         <filter id="tactical-ironbow-filter" colorInterpolationFilters="sRGB">
           <feColorMatrix
             type="matrix"
@@ -38,21 +33,9 @@ export const TacticalVisionSVGDefs = memo(function TacticalVisionSVGDefs() {
             "
           />
           <feComponentTransfer>
-            {/* R: 0 at cold, rises through purple/red/yellow, saturated at heat */}
-            <feFuncR
-              type="table"
-              tableValues="0.0 0.05 0.3 0.7 0.95 1.0 1.0 1.0"
-            />
-            {/* G: rises in middle heat (yellow/orange), saturated at white-hot */}
-            <feFuncG
-              type="table"
-              tableValues="0.0 0.0 0.0 0.1 0.45 0.85 1.0 1.0"
-            />
-            {/* B: high at extreme cold (deep blue), drops in mid, returns at white-hot */}
-            <feFuncB
-              type="table"
-              tableValues="0.4 0.6 0.45 0.05 0.0 0.0 0.5 1.0"
-            />
+            <feFuncR type="table" tableValues="0.0 0.05 0.3 0.7 0.95 1.0 1.0 1.0" />
+            <feFuncG type="table" tableValues="0.0 0.0 0.0 0.1 0.45 0.85 1.0 1.0" />
+            <feFuncB type="table" tableValues="0.4 0.6 0.45 0.05 0.0 0.0 0.5 1.0" />
           </feComponentTransfer>
         </filter>
       </defs>
@@ -79,7 +62,7 @@ export const TacticalVisionSelector = memo(function TacticalVisionSelector({
 
   return (
     <div
-      className="flex items-center bg-black/65 backdrop-blur-md rounded-md border border-white/10 p-0.5"
+      className="flex items-center rounded-[var(--r-badge)] bg-[#090c0e]/90 border border-white/20 p-0.5 shrink-0"
       onClick={(e) => e.stopPropagation()}
       title="Tactical Vision Enhancement Mode"
     >
@@ -90,10 +73,10 @@ export const TacticalVisionSelector = memo(function TacticalVisionSelector({
             key={m.id}
             type="button"
             onClick={() => onChange(m.id)}
-            className={`px-1.5 py-0.5 text-[9px] font-mono font-semibold rounded-xs transition-colors cursor-pointer ${
+            className={`px-1.5 sm:px-2 py-0.5 text-[10px] font-mono font-semibold rounded-[3px] transition-colors cursor-pointer whitespace-nowrap ${
               active
-                ? "bg-white text-slate-950"
-                : "text-slate-300 hover:text-white hover:bg-white/10"
+                ? "bg-[#f1f4f3] text-[#090c0e]"
+                : "text-[#c4cdc9] hover:text-white hover:bg-white/10"
             }`}
             aria-label={`Select ${m.label}`}
           >

@@ -15,7 +15,27 @@ test.describe('Visual Inspection & Bespoke Polish Suite', () => {
       route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify([]),
+        body: JSON.stringify({
+          active_model: 'yolo26n',
+          models: [
+            {
+              name: 'yolo26n',
+              description: 'Nano edge detector tuned for low-latency DirectML inference',
+              size_mb: 11,
+              est_latency_ms: 8,
+              mAP_val: 39.5,
+              is_installed: true,
+            },
+            {
+              name: 'yolo26s',
+              description: 'Small high-recall detector for distant perimeter targets',
+              size_mb: 24,
+              est_latency_ms: 14,
+              mAP_val: 47.0,
+              is_installed: false,
+            },
+          ],
+        }),
       })
     );
     await page.route('**/api/v1/cameras', (route) =>
@@ -65,15 +85,96 @@ test.describe('Visual Inspection & Bespoke Polish Suite', () => {
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify([
-          { id: 'wl1', name: 'Target Alpha', category: 'High Priority Alert', notes: 'Subject observed near perimeter' },
+          {
+            id: 'wl1',
+            name: 'Target Alpha',
+            threat_level: 'HIGH',
+            photo_count: 3,
+            sight_count: 4,
+            notes: 'Subject observed near perimeter',
+          },
         ]),
       })
     );
     await page.route('**/api/v1/health', (route) =>
-      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok', storage_pressure: 'Normal', queue_drops: 0 }) })
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'ok',
+          version: '2.6.0',
+          checks: { media_gateway: 'ONLINE' },
+          system: {
+            gpu_accelerator: 'DirectML (DmlExecutionProvider)',
+            active_runtime: 'DirectML',
+            active_model: 'yolo26n',
+            memory_used_mb: 1840,
+            memory_total_mb: 16384,
+            memory_percent: 11.2,
+            process_uptime_seconds: 425,
+          },
+        }),
+      })
     );
     await page.route('**/api/v1/cameras/*/health', (route) =>
-      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ last_frame_age_ms: 80, analysis_fps: 15, inference_ms: 14 }) })
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ last_frame_age_ms: 80, source_fps: 30, analysis_fps: 20, inference_ms: 14, queue_drops: 0, ocr_timeouts: 0, decode_errors: 0, reconnect_count: 0 }) })
+    );
+    await page.route('**/api/v1/tactical/radar', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          max_range_m: 100,
+          range_rings_m: [25, 50, 75, 100],
+          cameras: [{ camera_id: 'c1', name: 'Main Entrance Sensor', azimuth_deg: 25, fov_deg: 65, range_m: 80 }],
+          blips: [{ camera_id: 'c1', camera_name: 'Main Entrance Sensor', track_id: 104, class_name: 'person', x_m: 12.4, y_m: 34.2, distance_m: 36.4, bearing_deg: 20, threat_level: 'HIGH', is_intrusion: true }],
+        }),
+      })
+    );
+    await page.route('**/api/v1/tactical/sitrep', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          dtg: '271230Z NOV 26',
+          threat_posture: 'AMBER',
+          unit_station: 'PERIMETER SECTOR ALPHA',
+          total_active_tracks: 1,
+          critical_breaches: 1,
+          watchlist_hits: 0,
+          vehicles_tracked: 0,
+          formatted_text: '1. SITUATION: Track #104 observed crossing North Gate boundary.\n2. MISSION: Continuous optical perimeter monitoring.\n3. EXECUTION: Alert logged with forensic crop.',
+        }),
+      })
+    );
+    await page.route('**/api/v1/tactical/dossiers', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            dossier_id: 'DOS-104',
+            label: 'Track #104',
+            subject_type: 'person',
+            threat_level: 'CRITICAL',
+            cameras_visited: ['Main Entrance Sensor'],
+            sightings: [{ camera_name: 'Main Entrance Sensor', timestamp: 1732700000, track_id: 104, confidence: 0.94, is_intrusion: true }],
+          },
+        ]),
+      })
+    );
+    await page.route('**/api/v1/system/settings', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          c2_webhook_url: 'https://c2.example.local/alerts',
+          c2_webhook_enabled: true,
+          c2_min_severity: 'HIGH',
+          detection_confidence_threshold: 0.45,
+          loiter_cooldown_seconds: 10,
+        }),
+      })
     );
 
     await page.goto('/');
@@ -89,13 +190,12 @@ test.describe('Visual Inspection & Bespoke Polish Suite', () => {
     }
     await page.waitForTimeout(1200);
 
-    // Verify dark theme body background and absence of purple gradients
+    // Verify dark theme body background matches Matte Carbon #0e1214
     const darkBg = await page.evaluate(() => window.getComputedStyle(document.body).backgroundColor);
-    // Dark mode body is architectural neutral graphite #151515 or obsidian #0c0e12 / #0b0d11
-    expect(['rgb(11, 13, 17)', 'rgb(12, 14, 18)', 'rgb(21, 21, 21)']).toContain(darkBg);
+    expect(darkBg).toBe('rgb(14, 18, 20)');
 
     // Verify overlay corner brackets and stroke
-    const cornerPath = page.locator('svg path[stroke="#e8dfd2"], svg path[stroke="#dfd5c6"]').first();
+    const cornerPath = page.locator('svg path[stroke="#e8dfd2"], svg path[stroke="#dfd5c6"], svg path[stroke="#a3e635"], svg path[stroke="#ef4444"]').first();
     await expect(cornerPath).toBeVisible();
 
     // Verify Quick Inspector on target click (Dark Mode)
@@ -154,14 +254,24 @@ test.describe('Visual Inspection & Bespoke Polish Suite', () => {
     await page.getByRole('button', { name: 'Close Drawer' }).click();
     await expect(page.getByRole('heading', { name: /Alerts & (Watchlist|Suspects)/i })).not.toBeVisible();
 
+    // Dark Mode Tactical Radar Modal
+    await page.getByRole('button', { name: /BEV Radar/i }).click();
+    const radarHeadingDark = page.getByRole('heading', { name: /Tactical 2D Bird's-Eye-View/i });
+    await expect(radarHeadingDark).toBeVisible();
+    await page.waitForTimeout(300);
+    await page.screenshot({
+      path: path.resolve('ui-inspection-output/radar_modal_dark.png'),
+    });
+    await page.locator('.modal-content-animate').getByRole('button', { name: /close/i }).first().click();
+    await expect(radarHeadingDark).not.toBeVisible();
+
     // 2. Switch to Light Mode
     await page.getByTestId('theme-toggle').click();
-    await page.waitForTimeout(1200);
-    await page.waitForFunction(() => window.getComputedStyle(document.body).backgroundColor === 'rgb(250, 250, 250)', { timeout: 3000 });
+    await page.waitForTimeout(350);
+    await page.waitForFunction(() => window.getComputedStyle(document.body).backgroundColor === 'rgb(237, 240, 238)', { timeout: 3000 });
 
     const lightBg = await page.evaluate(() => window.getComputedStyle(document.body).backgroundColor);
-    console.log('Light mode body backgroundColor:', lightBg);
-    expect(lightBg).toBe('rgb(250, 250, 250)');
+    expect(lightBg).toBe('rgb(237, 240, 238)');
 
     // Verify theme toggle animation classes / attributes
     const themeBtn = page.getByTestId('theme-toggle');
@@ -233,11 +343,36 @@ test.describe('Visual Inspection & Bespoke Polish Suite', () => {
     await page.getByRole('button', { name: 'Close Drawer' }).click();
     await expect(page.getByRole('heading', { name: /Alerts & (Watchlist|Suspects)/i })).not.toBeVisible();
 
-    // 6. Test Alerts Page in Light & Dark Mode
+    // 5b. Light Mode SITREP & Dossier Modals
+    await page.getByRole('button', { name: /Military SITREP/i }).click();
+    const sitrepHeading = page.getByRole('heading', { name: /Military Situation Report/i });
+    await expect(sitrepHeading).toBeVisible();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.resolve('ui-inspection-output/sitrep_modal_light.png') });
+    await page.locator('.modal-content-animate').getByRole('button', { name: /close/i }).first().click();
+    await expect(sitrepHeading).not.toBeVisible();
+
+    await page.getByRole('button', { name: /Target Dossier/i }).click();
+    const dossierHeading = page.getByRole('heading', { name: /Cross-Camera Target Handover/i });
+    await expect(dossierHeading).toBeVisible();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.resolve('ui-inspection-output/dossier_modal_light.png') });
+    await page.locator('.modal-content-animate').getByRole('button', { name: /close/i }).first().click();
+    await expect(dossierHeading).not.toBeVisible();
+
+    // 6. Test Alerts Page & Settings Modal in Light & Dark Mode
     await page.goto('/alerts');
     await page.screenshot({
       path: path.resolve('ui-inspection-output/alerts_light.png'),
     });
+    await page.getByRole('button', { name: /C2 & Settings/i }).click();
+    const settingsHeading = page.getByRole('heading', { name: /System & C2 Dispatch Configuration/i });
+    await expect(settingsHeading).toBeVisible();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.resolve('ui-inspection-output/settings_modal_light.png') });
+    await page.locator('.modal-content-animate').getByRole('button', { name: /close/i }).first().click();
+    await expect(settingsHeading).not.toBeVisible();
+
     await page.getByTestId('theme-toggle').click();
     await page.waitForTimeout(350);
     await page.screenshot({
@@ -254,6 +389,16 @@ test.describe('Visual Inspection & Bespoke Polish Suite', () => {
     await page.screenshot({
       path: path.resolve('ui-inspection-output/health_light.png'),
     });
+
+    // 8. Verify Responsive Mobile Viewport (390x844) without horizontal overflow
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    await page.waitForTimeout(300);
+    const hasMobileOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 1
+    );
+    expect(hasMobileOverflow).toBe(false);
+    await page.screenshot({ path: path.resolve('ui-inspection-output/cockpit_mobile_light.png') });
 
     console.log('All visual inspection checks passed successfully!');
   });

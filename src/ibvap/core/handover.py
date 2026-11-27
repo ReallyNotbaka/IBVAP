@@ -6,6 +6,7 @@ multiple cameras into unified subject trajectories and investigative dossiers.
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 import uuid
@@ -78,12 +79,13 @@ class HandoverEngine:
                 for track in tracks:
                     track_id = track.get("track_id")
                     bbox = track.get("bbox_norm")
-                    if track_id is None or not bbox:
+                    if track_id is None or not bbox or len(bbox) < 4:
                         continue
 
                     class_name = track.get("class_name", "person")
                     identity_obj = track.get("identity")
                     identity_name = identity_obj.get("name") if identity_obj else None
+                    track_plate = track.get("plate")
                     threat = "LOW"
                     is_intrusion = bool(track.get("intrusion"))
 
@@ -101,6 +103,14 @@ class HandoverEngine:
                             dossier_id = candidate_id
                         else:
                             self._identity_map.pop(identity_name, None)
+
+                    # 1.5. Match by license plate if known
+                    if not dossier_id and track_plate and track_plate in self._plate_map:
+                        candidate_id = self._plate_map[track_plate]
+                        if candidate_id in self.dossiers:
+                            dossier_id = candidate_id
+                        else:
+                            self._plate_map.pop(track_plate, None)
 
                     # 2. Match by camera & track ID
                     if not dossier_id and (cam_id, track_id) in self._track_map:
@@ -148,6 +158,7 @@ class HandoverEngine:
                             last_seen_ts=now,
                             cameras_visited=[cam_name],
                             sightings=[],
+                            plate=track_plate,
                             is_active=True,
                         )
                         self.dossiers[dossier_id] = new_dossier
@@ -161,6 +172,9 @@ class HandoverEngine:
                     if identity_name and not dossier.label.startswith("DOS-"):
                         dossier.label = identity_name
                         self._identity_map[identity_name] = dossier_id
+                    if track_plate:
+                        dossier.plate = track_plate
+                        self._plate_map[track_plate] = dossier_id
 
                     if is_intrusion or threat == "CRITICAL":
                         dossier.threat_level = "CRITICAL"
@@ -169,14 +183,20 @@ class HandoverEngine:
 
                     self._track_map[(cam_id, track_id)] = dossier_id
 
+                    raw_conf = track.get("confidence", 0.0)
+                    conf_val = float(raw_conf) if raw_conf is not None else 0.0
+                    if not math.isfinite(conf_val):
+                        conf_val = 0.0
+
                     sighting = SightingRecord(
                         camera_id=cam_id,
                         camera_name=cam_name,
                         timestamp=now,
                         track_id=track_id,
-                        bbox_norm=bbox,
-                        confidence=float(track.get("confidence", 0.0)),
+                        bbox_norm=bbox[:4],
+                        confidence=conf_val,
                         identity=identity_name,
+                        plate=track_plate,
                         is_intrusion=is_intrusion,
                     )
                     dossier.sightings.append(sighting)

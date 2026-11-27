@@ -66,9 +66,11 @@ def _clean_file_path(raw_path: str) -> str:
     stripped = raw_path.strip().strip('"').strip("'").strip()
     lower = stripped.lower()
     if lower.startswith("file://localhost/"):
-        stripped = stripped[17:]
+        rest = stripped[17:]
+        stripped = rest if (len(rest) >= 2 and rest[1] == ":") else "/" + rest
     elif lower.startswith("file:///"):
-        stripped = stripped[8:]
+        rest = stripped[8:]
+        stripped = rest if (len(rest) >= 2 and rest[1] == ":") else "/" + rest
     elif lower.startswith("file://"):
         stripped = stripped[7:]
     elif lower.startswith("file:\\\\\\"):

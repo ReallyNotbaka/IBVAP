@@ -51,24 +51,24 @@ def _parse_webhook_url(url: str) -> urllib.parse.ParseResult:
 
 
 def resolve_webhook_url(url: str) -> tuple[str, list[str]]:
-    """Validate + resolve a webhook URL. Returns (url, validated IPs).
+    """Validate + resolve a webhook URL. Returns (clean_url, validated IPs).
 
     Raises SSRFError on any denial, including transient DNS failure (callers
     map to 400 / failure — no save-time leniency, fix-round 1). DNS cache is
     bypassed so every call revalidates current records (rebinding-safe).
     """
     parsed = _parse_webhook_url(url)
+    clean_url = parsed.geturl()
     ips = resolve_and_validate(parsed.hostname or "", _WEBHOOK_POLICY, timeout=3.0, bypass_cache=True)
-    return url, ips
+    return clean_url, ips
 
 
 def validate_webhook_url(url: str, *, resolve_dns: bool = True) -> str:
     """SSRF-guard a C2 webhook URL. Raises SSRFError on denial (Task 1 P0)."""
     if resolve_dns:
-        resolve_webhook_url(url)
-    else:
-        _parse_webhook_url(url)
-    return url
+        clean_url, _ = resolve_webhook_url(url)
+        return clean_url
+    return _parse_webhook_url(url).geturl()
 
 
 def pin_url_to_ip(url: str, ip: str) -> str:
@@ -94,12 +94,12 @@ async def _post_webhook(url: str, payload: dict[str, Any], timeout_s: float) -> 
     ACCEPTED RISK (operator-configured URL + per-call revalidation + no
     redirects; see SDD ledger note). Raises SSRFError on policy denial.
     """
-    _, ips = resolve_webhook_url(url)
-    parsed = urllib.parse.urlparse(url)
-    target, headers = url, None
+    clean_url, ips = resolve_webhook_url(url)
+    parsed = urllib.parse.urlparse(clean_url)
+    target, headers = clean_url, None
     if parsed.scheme.lower() == "http" and ips:
-        target = pin_url_to_ip(url, ips[0])
-        headers = {"Host": parsed.hostname or ""}
+        target = pin_url_to_ip(clean_url, ips[0])
+        headers = {"Host": parsed.netloc or (parsed.hostname or "")}
     async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=False) as client:
         return await client.post(target, json=payload, headers=headers)
 

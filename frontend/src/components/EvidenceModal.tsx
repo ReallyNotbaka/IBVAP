@@ -1,7 +1,9 @@
-import { memo, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { type EventItem, base } from "../lib/api";
-import { CloseIcon, DownloadIcon, CrosshairIcon, VideoIcon, UserIcon } from "./Icons";
+import { DownloadIcon, CrosshairIcon, VideoIcon, UserIcon } from "./Icons";
 import type { TargetInspectData } from "./CameraTile";
+import { ModalShell } from "./ui/ModalShell";
+import { MetricCell } from "./ui/MetricStrip";
 
 export interface EvidenceModalProps {
   isOpen: boolean;
@@ -18,8 +20,15 @@ export const EvidenceModal = memo(function EvidenceModal({
   cameraName,
   onInspectTarget,
 }: EvidenceModalProps) {
-  const [activeView, setActiveView] = useState<"crop" | "snapshot">("crop");
+  const snapshotSrc = event?.snapshot_url ? base(event.snapshot_url) : null;
+  const cropSrc = event?.crop_url ? base(event.crop_url) : null;
+  const [activeView, setActiveView] = useState<"crop" | "snapshot">(cropSrc ? "crop" : "snapshot");
   const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+    setActiveView(cropSrc ? "crop" : "snapshot");
+  }, [isOpen, event?.id, cropSrc]);
 
   if (!isOpen || !event) return null;
 
@@ -29,9 +38,8 @@ export const EvidenceModal = memo(function EvidenceModal({
     event.explanation?.tier === "RED";
   const isIntrusion = event.event_type.includes("intrusion") || event.event_type.includes("crossing");
 
-  const snapshotSrc = event.snapshot_url ? base(event.snapshot_url) : null;
-  const cropSrc = event.crop_url ? base(event.crop_url) : null;
-  const currentImage = activeView === "crop" && cropSrc ? cropSrc : snapshotSrc;
+  const effectiveView = activeView === "crop" && cropSrc ? "crop" : "snapshot";
+  const currentImage = effectiveView === "crop" ? cropSrc : snapshotSrc;
 
   const dtgTime = event.created_at
     ? new Date(event.created_at * 1000).toLocaleString()
@@ -62,72 +70,73 @@ export const EvidenceModal = memo(function EvidenceModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-md modal-backdrop-animate"
-      onClick={onClose}
-    >
-      <div
-        className="relative w-full max-w-4xl max-h-[92vh] rounded-3xl border border-white/10 bg-slate-950 p-6 shadow-2xl text-slate-100 flex flex-col gap-4 overflow-hidden modal-content-animate font-sans"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-white/10 pb-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-base font-bold uppercase tracking-wider text-slate-100 font-mono flex items-center gap-2">
-                <CrosshairIcon className="w-5 h-5 text-rose-500" />
-                Incident Evidence Dossier
-              </span>
-              <span
-                className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold uppercase ${
-                  isCritical
-                    ? "bg-rose-950/80 border border-rose-500/40 text-rose-300"
-                    : isIntrusion
-                    ? "bg-red-950/80 border border-red-500/40 text-red-300"
-                    : "bg-indigo-950/80 border border-indigo-500/40 text-indigo-300"
-                }`}
-              >
-                {event.event_type.replace(/_/g, " ")}
-              </span>
-            </div>
-            <p className="text-xs text-slate-400 font-mono">
-              Event ID: <span className="text-slate-200">{event.id}</span> | {dtgTime}
-            </p>
-          </div>
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      title="Incident Evidence Dossier"
+      subtitle={`Event ID: ${event.id} · ${dtgTime}`}
+      icon={<CrosshairIcon className="w-5 h-5" />}
+      iconTone={isCritical || isIntrusion ? "signal" : "accent"}
+      badge={
+        <span
+          className={`ui-badge ${
+            isCritical || isIntrusion ? "ui-badge-signal" : "ui-badge-accent"
+          }`}
+        >
+          {event.event_type.replace(/_/g, " ")}
+        </span>
+      }
+      maxWidth="54rem"
+      footer={
+        <>
+          {onInspectTarget ? (
+            <button
+              type="button"
+              onClick={handleEnrollTarget}
+              className="ui-btn"
+            >
+              <UserIcon className="w-3.5 h-3.5 text-[var(--accent)]" />
+              <span>Enroll Target in Watchlist</span>
+            </button>
+          ) : (
+            <div />
+          )}
 
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-            title="Close Dossier"
+            className="ui-btn-primary"
           >
-            <CloseIcon className="w-5 h-5" />
+            Close Dossier
           </button>
-        </div>
-
-        {/* View Switcher Tabs */}
+        </>
+      }
+    >
+      <div className="space-y-4">
+        {/* View Switcher & Download Row */}
         {(cropSrc || snapshotSrc) && (
-          <div className="flex items-center justify-between border-b border-white/5 pb-2">
-            <div className="flex items-center gap-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="ui-segment">
               {cropSrc && (
                 <button
-                  onClick={() => setActiveView("crop")}
-                  className={`px-3 py-1 rounded-lg text-xs font-mono font-semibold transition-all cursor-pointer ${
-                    activeView === "crop"
-                      ? "bg-slate-800 text-white border border-white/20 shadow-xs"
-                      : "text-slate-400 hover:text-slate-200"
-                  }`}
+                  type="button"
+                  onClick={() => {
+                    setImgError(false);
+                    setActiveView("crop");
+                  }}
+                  className={`ui-segment-btn ${effectiveView === "crop" ? "active" : ""}`}
                 >
                   Target Focal Crop
                 </button>
               )}
               {snapshotSrc && (
                 <button
-                  onClick={() => setActiveView("snapshot")}
-                  className={`px-3 py-1 rounded-lg text-xs font-mono font-semibold transition-all cursor-pointer ${
-                    activeView === "snapshot"
-                      ? "bg-slate-800 text-white border border-white/20 shadow-xs"
-                      : "text-slate-400 hover:text-slate-200"
-                  }`}
+                  type="button"
+                  onClick={() => {
+                    setImgError(false);
+                    setActiveView("snapshot");
+                  }}
+                  className={`ui-segment-btn ${effectiveView === "snapshot" ? "active" : ""}`}
                 >
                   Full Frame Snapshot
                 </button>
@@ -137,40 +146,40 @@ export const EvidenceModal = memo(function EvidenceModal({
             {currentImage && (
               <a
                 href={currentImage}
-                download={`evidence_${event.id}_${activeView}.jpg`}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white text-xs font-mono transition-colors"
+                download={`evidence_${event.id}_${effectiveView}.jpg`}
+                className="ui-btn ui-btn-compact"
                 title="Download high-resolution forensic image"
               >
-                <DownloadIcon className="w-3.5 h-3.5" />
+                <DownloadIcon className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
                 <span>Save JPEG</span>
               </a>
             )}
           </div>
         )}
 
-        {/* Visual Evidence Viewport */}
-        <div className="relative flex-1 min-h-[280px] max-h-[460px] bg-black/60 rounded-2xl border border-white/5 overflow-hidden flex items-center justify-center">
+        {/* Optical Evidence Viewport */}
+        <div className="ui-optical-well relative min-h-[260px] max-h-[440px] overflow-hidden flex items-center justify-center p-2">
           {currentImage && !imgError ? (
-            <div className="relative w-full h-full flex items-center justify-center p-2">
+            <div className="relative w-full h-full flex items-center justify-center">
               <img
                 src={currentImage}
                 alt="Tactical incident evidence"
                 onError={() => setImgError(true)}
-                className="max-h-[440px] max-w-full rounded-xl object-contain shadow-lg"
+                className="max-h-[420px] max-w-full rounded-[var(--r-control)] object-contain"
               />
-              <div className="absolute bottom-4 left-4 bg-black/80 backdrop-blur-md px-3 py-1 rounded-md text-[11px] font-mono text-slate-300 border border-white/10 pointer-events-none">
-                {cameraName || `Camera ${event.camera_id.slice(0, 8)}`} | {activeView.toUpperCase()}
+              <div className="absolute bottom-3 left-3 bg-black/80 px-2.5 py-1 rounded-[var(--r-badge)] text-[11px] font-mono text-[#f1f4f3] border border-white/15 pointer-events-none">
+                {cameraName || `Camera ${event.camera_id.slice(0, 8)}`} · {effectiveView.toUpperCase()}
               </div>
             </div>
           ) : (
             <div className="text-center p-8 space-y-2">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-900 border border-white/10 text-slate-500">
-                <CrosshairIcon className="w-6 h-6 animate-pulse" />
+              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-[var(--r-control)] bg-[#14191c] border border-[#283237] text-[#a1aeaa]">
+                <CrosshairIcon className="w-5 h-5" />
               </div>
-              <p className="text-sm font-mono text-slate-300">
-                {imgError ? "Evidence image expired or unreachable" : "Generating real-time forensic snapshot..."}
+              <p className="text-sm font-mono text-[#dae1de]">
+                {imgError ? "Evidence image expired or unreachable" : "Generating forensic snapshot..."}
               </p>
-              <p className="text-xs text-slate-500 font-mono">
+              <p className="text-xs text-[#879590] font-mono">
                 Event logged at epoch {Math.round(event.created_at || Date.now() / 1000)}
               </p>
             </div>
@@ -178,73 +187,61 @@ export const EvidenceModal = memo(function EvidenceModal({
         </div>
 
         {/* Forensic Metadata Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-white/[0.02] border border-white/5 p-3 rounded-2xl">
-          <div className="space-y-0.5">
-            <span className="text-[10px] font-mono text-slate-400">CAMERA SOURCE</span>
-            <div className="text-xs font-mono font-bold text-slate-200 truncate flex items-center gap-1.5">
-              <VideoIcon className="w-3.5 h-3.5 text-slate-400" />
-              {cameraName || event.camera_id.slice(0, 12)}
-            </div>
-          </div>
+        <div className="ui-ruled-grid grid-cols-2 sm:grid-cols-4">
+          <MetricCell
+            label="Camera Source"
+            value={
+              <span className="inline-flex items-center gap-1.5 text-xs font-mono">
+                <VideoIcon className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0" />
+                <span className="truncate">{cameraName || event.camera_id.slice(0, 12)}</span>
+              </span>
+            }
+          />
 
-          <div className="space-y-0.5">
-            <span className="text-[10px] font-mono text-slate-400">TRACK / TARGET</span>
-            <div className="text-xs font-mono font-bold text-slate-200">
-              {event.track_id !== undefined ? `Track #${event.track_id}` : "Perimeter Sector"}
-            </div>
-          </div>
+          <MetricCell
+            label="Track / Target"
+            value={
+              <span className="text-xs font-mono">
+                {event.track_id !== undefined ? `Track #${event.track_id}` : "Perimeter Sector"}
+              </span>
+            }
+          />
 
-          <div className="space-y-0.5">
-            <span className="text-[10px] font-mono text-slate-400">MODEL CONFIDENCE</span>
-            <div className="text-xs font-mono font-bold text-emerald-400">
-              {event.confidence ? `${Math.round(event.confidence * 100)}%` : "Confirmed Rule"}
-            </div>
-          </div>
+          <MetricCell
+            label="Model Confidence"
+            tone={event.confidence ? "ok" : "default"}
+            value={
+              <span className="text-xs font-mono">
+                {event.confidence ? `${Math.round(event.confidence * 100)}%` : "Confirmed Rule"}
+              </span>
+            }
+          />
 
-          <div className="space-y-0.5">
-            <span className="text-[10px] font-mono text-slate-400">DETECTION ENGINE</span>
-            <div className="text-xs font-mono font-bold text-indigo-300 truncate">
-              {event.model_id || "YOLO26 + YuNet"}
-            </div>
-          </div>
+          <MetricCell
+            label="Detection Engine"
+            tone="accent"
+            value={
+              <span className="text-xs font-mono truncate">
+                {event.model_id || "YOLO26 + YuNet"}
+              </span>
+            }
+          />
         </div>
 
         {/* Description / Explanation Banner */}
         {event.explanation && (
-          <div className="rounded-xl border border-white/5 bg-white/[0.03] p-3 text-xs font-mono text-slate-300">
+          <div className="ui-panel p-3.5 text-xs font-mono text-[var(--ink)]">
             {event.explanation.suspect_name ? (
-              <span className="text-rose-400 font-bold block mb-1">
+              <span className="text-[var(--signal)] font-bold block mb-1">
                 TARGET IDENTIFIED: [{event.explanation.suspect_name}] (Threat Tier:{" "}
                 {event.explanation.threat_level || event.explanation.tier || "CRITICAL"})
               </span>
             ) : null}
             <span>{event.explanation.observed || event.explanation.rule || "Perimeter event observed"}</span>
-            {event.zone_id && <span className="text-slate-500"> | Zone: {event.zone_id}</span>}
+            {event.zone_id && <span className="text-[var(--ink-muted)]"> · Zone: {event.zone_id}</span>}
           </div>
         )}
-
-        {/* Footer Actions */}
-        <div className="flex items-center justify-between border-t border-white/10 pt-4">
-          {onInspectTarget ? (
-            <button
-              onClick={handleEnrollTarget}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-500/40 text-xs font-semibold text-indigo-200 transition-colors cursor-pointer"
-            >
-              <UserIcon className="w-3.5 h-3.5" />
-              <span>Enroll Target in Watchlist</span>
-            </button>
-          ) : (
-            <div />
-          )}
-
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors cursor-pointer"
-          >
-            Close Dossier
-          </button>
-        </div>
       </div>
-    </div>
+    </ModalShell>
   );
 });

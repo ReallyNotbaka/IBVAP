@@ -10,7 +10,7 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 import cv2
 import numpy as np
@@ -55,6 +55,8 @@ class ONNXDetectorProvider:
     # Cached security-class lookups: avoids per-frame list/np.array allocs.
     _SEC_IDS: tuple[int, ...] = tuple(SECURITY_CLASSES.keys())
     _SEC_IDS_ARR: np.ndarray = np.array(tuple(SECURITY_CLASSES.keys()), dtype=np.int32)
+    _INV_255: np.float32 = np.float32(1.0 / 255.0)
+    _get_settings_fn: Any = None
 
     def __init__(
         self,
@@ -160,15 +162,22 @@ class ONNXDetectorProvider:
 
         Returns (blob, scale, pad_x, pad_y) where blob is float32 [1, 3, input_size, input_size].
         """
-        orig_h, orig_w = frame.shape[:2]
+        if frame.ndim == 2 or (frame.ndim == 3 and frame.shape[2] == 1):
+            bgr = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+        elif frame.ndim == 3 and frame.shape[2] == 4:
+            bgr = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+        else:
+            bgr = frame
+
+        orig_h, orig_w = bgr.shape[:2]
         scale = min(self._input_size / orig_h, self._input_size / orig_w)
-        new_unpad_w = int(round(orig_w * scale))
-        new_unpad_h = int(round(orig_h * scale))
+        new_unpad_w = max(1, min(self._input_size, int(round(orig_w * scale))))
+        new_unpad_h = max(1, min(self._input_size, int(round(orig_h * scale))))
         dw = (self._input_size - new_unpad_w) / 2.0
         dh = (self._input_size - new_unpad_h) / 2.0
 
-        top = int(round(dh - 0.1))
-        left = int(round(dw - 0.1))
+        top = max(0, min(self._input_size - new_unpad_h, int(round(dh - 0.1))))
+        left = max(0, min(self._input_size - new_unpad_w, int(round(dw - 0.1))))
 
         canvas = getattr(self._local, "canvas", None)
         if canvas is None or canvas.shape != (self._input_size, self._input_size, 3):
@@ -183,24 +192,30 @@ class ONNXDetectorProvider:
 
         target_slice = canvas[top : top + new_unpad_h, left : left + new_unpad_w]
         if (orig_w, orig_h) == (new_unpad_w, new_unpad_h):
-            target_slice[:] = frame
+            target_slice[:] = bgr
         else:
-            cv2.resize(frame, (new_unpad_w, new_unpad_h), dst=target_slice, interpolation=cv2.INTER_LINEAR)
+            cv2.resize(bgr, (new_unpad_w, new_unpad_h), dst=target_slice, interpolation=cv2.INTER_LINEAR)
 
-        blob = cv2.dnn.blobFromImage(
-            canvas,
-            scalefactor=1.0 / 255.0,
-            swapRB=True,
-            crop=False,
-        )
-        return blob, scale, float(left), float(top)
+        rgb_buf = getattr(self._local, "rgb_buf", None)
+        if rgb_buf is None or rgb_buf.shape != (self._input_size, self._input_size, 3):
+            rgb_buf = np.empty((self._input_size, self._input_size, 3), dtype=np.uint8)
+            self._local.rgb_buf = rgb_buf
+
+        blob_buf = getattr(self._local, "blob_buf", None)
+        if blob_buf is None or blob_buf.shape != (1, 3, self._input_size, self._input_size):
+            blob_buf = np.empty((1, 3, self._input_size, self._input_size), dtype=np.float32)
+            self._local.blob_buf = blob_buf
+
+        cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB, dst=rgb_buf)
+        np.multiply(rgb_buf.transpose(2, 0, 1), self._INV_255, out=blob_buf[0])
+        return blob_buf, scale, float(left), float(top)
 
     def detect(self, frame: np.ndarray, frame_id: int = 0) -> list[Detection]:
         """Run object detection on an image/frame.
 
         Returns list of Detection dataclasses with normalized bounding boxes [0, 1].
         """
-        if frame.size == 0:
+        if frame is None or frame.size == 0 or frame.ndim < 2 or frame.shape[0] <= 0 or frame.shape[1] <= 0:
             return []
 
         orig_h, orig_w = frame.shape[:2]
@@ -220,6 +235,9 @@ class ONNXDetectorProvider:
         else:
             preds = output
 
+        if preds.ndim != 2 or preds.shape[1] <= 4 + max(self._SEC_IDS):
+            return []
+
         boxes = preds[:, :4]
         class_scores = preds[:, 4:]
 
@@ -229,9 +247,12 @@ class ONNXDetectorProvider:
 
         effective_conf = self._conf_threshold
         try:
-            from ibvap.core.dispatcher import get_settings
+            get_settings_fn = ONNXDetectorProvider._get_settings_fn
+            if get_settings_fn is None:
+                from ibvap.core.dispatcher import get_settings as get_settings_fn
 
-            effective_conf = get_settings().detection_confidence_threshold
+                ONNXDetectorProvider._get_settings_fn = get_settings_fn
+            effective_conf = get_settings_fn().detection_confidence_threshold
         except Exception:
             pass
 

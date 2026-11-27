@@ -15,10 +15,13 @@ export function ThemeToggle({ idPrefix = "header", className = "" }: ThemeToggle
   });
 
   useEffect(() => {
+    const root = document.documentElement;
     if (isDark) {
-      document.documentElement.classList.add("dark");
+      root.classList.add("dark");
+      root.dataset.theme = "dark";
     } else {
-      document.documentElement.classList.remove("dark");
+      root.classList.remove("dark");
+      root.dataset.theme = "light";
     }
   }, [isDark]);
 
@@ -34,37 +37,19 @@ export function ThemeToggle({ idPrefix = "header", className = "" }: ThemeToggle
 
   const toggleTheme = () => {
     const next = !isDark;
+    flushSync(() => setIsDark(next));
     const root = document.documentElement;
-    const button = document.querySelector<HTMLButtonElement>(`[data-testid="theme-toggle"]`);
-    const bounds = button?.getBoundingClientRect();
-
-    if (bounds) {
-      const x = bounds.left + bounds.width / 2;
-      const y = bounds.top + bounds.height / 2;
-      const radius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
-      root.style.setProperty("--theme-transition-x", `${x}px`);
-      root.style.setProperty("--theme-transition-y", `${y}px`);
-      root.style.setProperty("--theme-transition-radius", `${radius}px`);
-    }
-
-    const updateTheme = () => {
-      flushSync(() => setIsDark(next));
-      if (next) {
-        document.documentElement.classList.add("dark");
-      } else {
-        document.documentElement.classList.remove("dark");
-      }
-      try {
-        localStorage.setItem("ibvap-theme", next ? "dark" : "light");
-      } catch {
-        // LocalStorage disabled or quota exceeded
-      }
-    };
-
-    if ("startViewTransition" in document && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      document.startViewTransition(updateTheme);
+    if (next) {
+      root.classList.add("dark");
+      root.dataset.theme = "dark";
     } else {
-      updateTheme();
+      root.classList.remove("dark");
+      root.dataset.theme = "light";
+    }
+    try {
+      localStorage.setItem("ibvap-theme", next ? "dark" : "light");
+    } catch {
+      // Ignore storage failures in private browsing
     }
   };
 
@@ -75,7 +60,7 @@ export function ThemeToggle({ idPrefix = "header", className = "" }: ThemeToggle
       type="button"
       onClick={toggleTheme}
       data-testid="theme-toggle"
-      className={`relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-white/10 bg-transparent hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-600 dark:text-slate-300 transition-colors cursor-pointer overflow-hidden ${className}`}
+      className={className || "ui-btn ui-btn-compact ui-btn-icon"}
       title={isDark ? "Switch to Light Mode" : "Switch to Dark Mode"}
       aria-label={isDark ? "Switch to Light Mode" : "Switch to Dark Mode"}
     >
@@ -83,20 +68,16 @@ export function ThemeToggle({ idPrefix = "header", className = "" }: ThemeToggle
         viewBox="0 0 24 24"
         width="15"
         height="15"
-        className="w-3.5 h-3.5 transition-transform duration-300 ease-out"
+        className="w-3.5 h-3.5"
+        aria-hidden="true"
         style={{
-          transform: isDark ? "rotate(40deg)" : "rotate(0deg)",
-          transition: "transform 420ms cubic-bezier(0.22, 1, 0.36, 1)",
+          transform: isDark ? "rotate(32deg)" : "rotate(0deg)",
+          transition: "transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1)",
         }}
       >
         <mask id={maskId}>
           <rect x="0" y="0" width="100%" height="100%" fill="white" />
-          <circle
-            cx={isDark ? "17" : "26"}
-            cy={isDark ? "8" : "-6"}
-            r="6"
-            fill="black"
-          />
+          <circle cx={isDark ? "17" : "26"} cy={isDark ? "8" : "-6"} r="6" fill="black" />
         </mask>
 
         <circle
@@ -113,9 +94,9 @@ export function ThemeToggle({ idPrefix = "header", className = "" }: ThemeToggle
           strokeLinecap="round"
           style={{
             opacity: isDark ? 0 : 1,
-            transform: isDark ? "scale(0.2) rotate(90deg)" : "scale(1) rotate(0deg)",
+            transform: isDark ? "scale(0.3)" : "scale(1)",
             transformOrigin: "center",
-            transition: "transform 420ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease-out",
+            transition: "transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 140ms ease-out",
           }}
         >
           <line x1="12" y1="1.5" x2="12" y2="3.5" />

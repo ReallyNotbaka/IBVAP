@@ -1,7 +1,9 @@
+import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
+import { isAudioMuted, setAudioMuted } from "../lib/audio";
 import { useWatchlist, useModels } from "../lib/api";
 import { ThemeToggle } from "./ThemeToggle";
-import { ArrowLeftIcon, CameraIcon, CpuIcon, CrosshairIcon, SettingsIcon } from "./Icons";
+import { ArrowLeftIcon, CameraIcon, CpuIcon, CrosshairIcon, SettingsIcon, VolumeIcon, VolumeMuteIcon } from "./Icons";
 
 const items = [
   { to: "/", label: "Overview" },
@@ -26,6 +28,14 @@ export function Topbar({
   const { data: suspects = [] } = useWatchlist();
   const { data: modelData } = useModels();
   const activeModel = modelData?.active_model || "yolo26n";
+  const [muted, setMuted] = useState<boolean>(() => isAudioMuted());
+
+  const handleToggleAudio = () => {
+    const next = !muted;
+    setAudioMuted(next);
+    setMuted(next);
+  };
+
   return (
     <header className="topbar">
       <div className="flex items-center gap-3.5">
@@ -34,11 +44,35 @@ export function Topbar({
           aria-label="IBVAP landing page"
           data-testid="brand-home"
           className="brand"
-          style={{ textDecoration: "none", color: "inherit" }}
         >
+          <svg
+            viewBox="0 0 24 24"
+            className="h-6 w-6 shrink-0"
+            aria-hidden="true"
+          >
+            <rect
+              x="2"
+              y="2"
+              width="20"
+              height="20"
+              rx="4"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              opacity="0.35"
+            />
+            <path
+              d="M6 9V6h3M15 6h3v3M6 15v3h3M15 18h3v-3"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.75"
+              strokeLinecap="square"
+            />
+            <circle cx="12" cy="12" r="2.2" fill="var(--accent)" />
+          </svg>
           <span className="brand-lockup">
             <span className="brand-name">IBVAP</span>
-            <span className="brand-subtitle">BOUNDARY / FIELD SYSTEM</span>
+            <span className="brand-subtitle">PERIMETER ANALYTICS</span>
           </span>
         </Link>
 
@@ -47,18 +81,23 @@ export function Topbar({
             to="/"
             data-testid="back-to-overview"
             aria-label="Back to overview"
-            className="btn-instrument"
+            className="ui-btn ui-btn-compact"
           >
             <ArrowLeftIcon className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Back</span>
           </Link>
         )}
 
-        <nav className="topbar-nav" aria-label="Section navigation">
+        <nav className="topbar-nav" aria-label="Primary">
           {items.map((it) => {
             const active = it.to === "/" ? isCockpit : loc.pathname === it.to;
             return (
-              <Link key={it.to} to={it.to} className={active ? "topbar-link active" : "topbar-link"}>
+              <Link
+                key={it.to}
+                to={it.to}
+                aria-current={active ? "page" : undefined}
+                className={active ? "topbar-link active" : "topbar-link"}
+              >
                 {it.label}
               </Link>
             );
@@ -68,48 +107,68 @@ export function Topbar({
 
       <div className="flex items-center gap-1.5">
         <button
+          type="button"
           onClick={onOpenModels}
           data-testid="topbar-model-btn"
-          className="btn-instrument"
-          title="Model settings"
+          className="ui-btn ui-btn-compact"
+          title="Model selector"
         >
-          <CpuIcon className="w-3.5 h-3.5 text-indigo-400" />
-          <span className="font-mono text-[11px] uppercase font-semibold">{activeModel}</span>
+          <CpuIcon className="w-3.5 h-3.5 text-[var(--accent)]" />
+          <span className="font-mono text-xs uppercase font-semibold">{activeModel}</span>
         </button>
 
         <button
+          type="button"
           onClick={onOpenWatchlist}
           data-testid="topbar-watchlist-btn"
-          className="btn-instrument"
-          title="Watchlist"
+          className="ui-btn ui-btn-compact"
+          title="Watchlist registry"
         >
-          <CrosshairIcon className="w-3.5 h-3.5 text-rose-400" />
+          <CrosshairIcon className="w-3.5 h-3.5 text-[var(--signal)]" />
           <span>Watchlist</span>
           {suspects.length > 0 && (
-            <span className="rounded bg-rose-500/20 border border-rose-500/30 px-1.5 py-0.2 text-[10px] font-mono font-semibold text-rose-400">
-              {suspects.length}
-            </span>
+            <span className="ui-badge ui-badge-signal">{suspects.length}</span>
           )}
         </button>
 
-        <ThemeToggle idPrefix="topbar" className="btn-instrument !w-8 !px-0" />
+        <button
+          type="button"
+          onClick={handleToggleAudio}
+          data-testid="topbar-audio-toggle"
+          aria-pressed={muted}
+          aria-label={muted ? "Unmute alert audio" : "Mute alert audio"}
+          title={muted ? "Unmute alert audio" : "Mute alert audio"}
+          className={`ui-btn ui-btn-compact ui-btn-icon ${
+            muted ? "text-[var(--ink-subtle)]" : ""
+          }`}
+        >
+          {muted ? (
+            <VolumeMuteIcon className="w-3.5 h-3.5" />
+          ) : (
+            <VolumeIcon className="w-3.5 h-3.5" />
+          )}
+        </button>
+
+        <ThemeToggle idPrefix="topbar" className="ui-btn ui-btn-compact ui-btn-icon" />
 
         {onOpenSettings && (
           <button
+            type="button"
             onClick={onOpenSettings}
             data-testid="topbar-settings-btn"
-            className="btn-instrument !w-8 !px-0"
-            title="System & C2 Dispatch Configuration"
-            aria-label="System Settings"
+            className="ui-btn ui-btn-compact ui-btn-icon"
+            title="C2 & Detection Settings"
+            aria-label="C2 & Engine Settings"
           >
             <SettingsIcon className="w-3.5 h-3.5" />
           </button>
         )}
 
         <button
+          type="button"
           onClick={onAddPhone}
           data-testid="cta-connect-phone-topbar"
-          className="btn-primary-cobalt"
+          className="ui-btn-primary ui-btn-compact"
           title="Add camera"
           aria-label="Add CCTV or IP camera"
         >

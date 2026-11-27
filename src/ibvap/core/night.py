@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 
 import cv2
@@ -27,7 +28,7 @@ class NightDetector:
         self.day_threshold = day_threshold
         self.temporal_seconds = temporal_seconds
         self._bg: np.ndarray | None = None
-        self._last_switch = 0.0
+        self._last_switch: float | None = None
         self._mode: str = "day"
         self._motion_history: list[float] = []
         # Cached structuring element: avoids a getStructuringElement alloc per frame.
@@ -72,11 +73,23 @@ class NightDetector:
         return float(np.clip(composite, 0.0, 255.0))
 
     def update(self, frame: np.ndarray, timestamp: float | None = None) -> NightResult:
+        if frame is None or frame.size == 0 or frame.ndim < 2 or frame.shape[0] <= 0 or frame.shape[1] <= 0:
+            return NightResult(
+                is_night=self._mode == "night",
+                illumination_score=0.0,
+                motion_area=0.0,
+                motion_persistence=0,
+                camera_motion=0.0,
+                confidence=0.0,
+                limitation="empty frame",
+            )
         # Single BGR->gray conversion per frame, shared by the luminance and
         # motion paths (previously converted twice).
         gray = self._to_gray(frame)
         lum = self._luminance_from_gray(gray)
-        now = timestamp if timestamp is not None else 0.0
+        now = time.monotonic() if timestamp is None else timestamp
+        if self._last_switch is None:
+            self._last_switch = now
         if self._mode == "day" and lum < self.night_threshold and (now - self._last_switch) >= self.temporal_seconds:
             self._mode = "night"
             self._last_switch = now

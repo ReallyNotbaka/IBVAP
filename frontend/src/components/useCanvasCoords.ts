@@ -36,6 +36,48 @@ export function getInspectorStyle(
   };
 }
 
-export function createFallbackThumb(_box: Box, _size = 160): string {
-  return "";
+export function createFallbackThumb(box: Box, size = 160): string {
+  if (typeof document === "undefined") return "";
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return "";
+    ctx.fillStyle = "#0e1214";
+    ctx.fillRect(0, 0, size, size);
+    ctx.strokeStyle = box.isAlert ? "#ef4444" : "#6ea8ff";
+    ctx.lineWidth = 2;
+    const m = 18;
+    const arm = 22;
+    ctx.beginPath();
+    ctx.moveTo(m, m + arm);
+    ctx.lineTo(m, m);
+    ctx.lineTo(m + arm, m);
+    ctx.moveTo(size - m - arm, m);
+    ctx.lineTo(size - m, m);
+    ctx.lineTo(size - m, m + arm);
+    ctx.moveTo(m, size - m - arm);
+    ctx.lineTo(m, size - m);
+    ctx.lineTo(m + arm, size - m);
+    ctx.moveTo(size - m - arm, size - m);
+    ctx.lineTo(size - m, size - m);
+    ctx.lineTo(size - m, size - m - arm);
+    ctx.stroke();
+
+    ctx.fillStyle = "#dae1de";
+    ctx.font = "bold 13px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const text = (box.targetName || box.label || "TARGET").slice(0, 16).toUpperCase();
+    ctx.fillText(text, size / 2, size / 2 - 8);
+    if (box.trackId) {
+      ctx.fillStyle = "#879590";
+      ctx.font = "11px monospace";
+      ctx.fillText(`#${box.trackId}`, size / 2, size / 2 + 12);
+    }
+    return canvas.toDataURL("image/jpeg", 0.85);
+  } catch {
+    return "";
+  }
 }

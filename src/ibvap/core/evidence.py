@@ -8,6 +8,7 @@ import hashlib
 import re
 import threading
 import time
+import uuid
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -82,17 +83,28 @@ class PacketRingBuffer:
                 h.update(mv[off : off + 1024 * 1024])
             return h.hexdigest()
 
+        validate_event_id(event_id)
         # In prod, write to FS/S3 and compute paths
         snap_path = f"data/evidence/{event_id}_snap.jpg" if snap else None
         clip_path = f"data/evidence/{event_id}_clip.mp4" if clip else None
         if snap and snap_path:
             p_snap = Path(snap_path)
             p_snap.parent.mkdir(parents=True, exist_ok=True)
-            p_snap.write_bytes(snap)
+            tmp_snap = p_snap.with_name(f"{p_snap.name}.{uuid.uuid4().hex[:8]}.tmp")
+            try:
+                tmp_snap.write_bytes(snap)
+                tmp_snap.replace(p_snap)
+            finally:
+                tmp_snap.unlink(missing_ok=True)
         if clip and clip_path:
             p_clip = Path(clip_path)
             p_clip.parent.mkdir(parents=True, exist_ok=True)
-            p_clip.write_bytes(clip)
+            tmp_clip = p_clip.with_name(f"{p_clip.name}.{uuid.uuid4().hex[:8]}.tmp")
+            try:
+                tmp_clip.write_bytes(clip)
+                tmp_clip.replace(p_clip)
+            finally:
+                tmp_clip.unlink(missing_ok=True)
         return EvidenceManifest(
             event_id=event_id,
             snapshot_path=snap_path,
@@ -139,7 +151,8 @@ def _write_frame_evidence(
     bbox_norm: tuple[float, float, float, float] | list[float] | None,
     output_dir: str | Path,
 ) -> tuple[str | None, str | None]:
-    """Encode + write snapshot/crop JPEGs. No eviction (caller amortizes)."""
+    """Encode + write snapshot/crop JPEGs atomically. No eviction (caller amortizes)."""
+    validate_event_id(event_id)
     if frame is None or getattr(frame, "size", 0) == 0 or len(getattr(frame, "shape", ())) < 2:
         return None, None
 
@@ -153,7 +166,12 @@ def _write_frame_evidence(
     try:
         success, snap_buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
         if success:
-            snap_path.write_bytes(snap_buf.tobytes())
+            tmp_snap = snap_path.with_name(f"{snap_path.name}.{uuid.uuid4().hex[:8]}.tmp")
+            try:
+                tmp_snap.write_bytes(snap_buf.tobytes())
+                tmp_snap.replace(snap_path)
+            finally:
+                tmp_snap.unlink(missing_ok=True)
         else:
             return None, None
     except Exception:
@@ -178,7 +196,12 @@ def _write_frame_evidence(
                 crop_img = frame[py1:py2, px1:px2]
                 c_success, crop_buf = cv2.imencode(".jpg", crop_img, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
                 if c_success:
-                    crop_path.write_bytes(crop_buf.tobytes())
+                    tmp_crop = crop_path.with_name(f"{crop_path.name}.{uuid.uuid4().hex[:8]}.tmp")
+                    try:
+                        tmp_crop.write_bytes(crop_buf.tobytes())
+                        tmp_crop.replace(crop_path)
+                    finally:
+                        tmp_crop.unlink(missing_ok=True)
                     has_crop = True
         except Exception:
             has_crop = False
@@ -247,6 +270,7 @@ def submit_frame_evidence(
     (None, None) for invalid frames. Copy-on-submit: the worker encodes a
     private copy so caller buffer reuse cannot tear the JPEG.
     """
+    validate_event_id(event_id)
     if frame is None or getattr(frame, "size", 0) == 0 or len(getattr(frame, "shape", ())) < 2:
         return None, None
     out_dir = Path(output_dir)

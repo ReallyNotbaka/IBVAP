@@ -22,8 +22,8 @@ class BoundedQueue:
 
     def __init__(self, name: str, max_size: int, max_age_ms: int = 400) -> None:
         self.name = name
-        self.max_size = max_size
-        self.max_age_ms = max_age_ms
+        self.max_size = max(1, int(max_size))
+        self.max_age_ms = max(0, int(max_age_ms))
         self._q: collections.deque[tuple[float, object]] = collections.deque()
         self.dropped = 0
         self.put_latency_ms: list[float] = []

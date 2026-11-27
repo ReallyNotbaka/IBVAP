@@ -7,8 +7,11 @@ timeline alerts survive application and service restarts.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import time
 import uuid
+import weakref
 from typing import Any
 
 import structlog
@@ -43,41 +46,86 @@ logger = structlog.get_logger(__name__)
 DEFAULT_SITE_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
 
+class _ReentrantAsyncLock:
+    """Serialize SQLite StaticPool async DB operations per event loop cleanly."""
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._owner: asyncio.Task[Any] | None = None
+        self._depth = 0
+
+    @contextlib.asynccontextmanager
+    async def hold(self):
+        task = asyncio.current_task()
+        if task is not None and self._owner is task:
+            self._depth += 1
+            try:
+                yield
+            finally:
+                self._depth -= 1
+            return
+        async with self._lock:
+            self._owner = task
+            self._depth = 1
+            try:
+                yield
+            finally:
+                self._depth = 0
+                self._owner = None
+
+
+_LOOP_DB_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _ReentrantAsyncLock] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+@contextlib.asynccontextmanager
+async def _db_write_guard():
+    loop = asyncio.get_running_loop()
+    holder = _LOOP_DB_LOCKS.get(loop)
+    if holder is None:
+        holder = _ReentrantAsyncLock()
+        _LOOP_DB_LOCKS[loop] = holder
+    async with holder.hold():
+        yield
+
+
 async def ensure_default_hierarchy(settings: Settings | None = None) -> uuid.UUID:
     """Ensure at least one Organization and Site exists for foreign keys."""
-    sm = get_sessionmaker(settings)
-    async with sm() as session:
-        # Check if default site exists
-        res = await session.execute(select(Site).where(Site.id == DEFAULT_SITE_ID))
-        site = res.scalar_one_or_none()
-        if site is not None:
-            return site.id
+    async with _db_write_guard():
+        sm = get_sessionmaker(settings)
+        async with sm() as session:
+            # Check if default site exists
+            res = await session.execute(select(Site).where(Site.id == DEFAULT_SITE_ID))
+            site = res.scalar_one_or_none()
+            if site is not None:
+                return site.id
 
-        # Check or create default Organization
-        org_res = await session.execute(select(Organization).limit(1))
-        org = org_res.scalar_one_or_none()
-        if org is None:
-            org = Organization(name="Default Border Command")
-            session.add(org)
-            await session.flush()
+            # Check or create default Organization
+            org_res = await session.execute(select(Organization).limit(1))
+            org = org_res.scalar_one_or_none()
+            if org is None:
+                org = Organization(name="Default Border Command")
+                session.add(org)
+                await session.flush()
 
-        # Create default Site with deterministic UUID
-        new_site = Site(
-            id=DEFAULT_SITE_ID,
-            organization_id=org.id,
-            name="Default Operational Post",
-            timezone="UTC",
-        )
-        session.add(new_site)
-        try:
-            await session.commit()
-            return new_site.id
-        except Exception:
-            await session.rollback()
-            return DEFAULT_SITE_ID
+            # Create default Site with deterministic UUID
+            new_site = Site(
+                id=DEFAULT_SITE_ID,
+                organization_id=org.id,
+                name="Default Operational Post",
+                timezone="UTC",
+            )
+            session.add(new_site)
+            try:
+                await session.commit()
+                return new_site.id
+            except Exception:
+                await session.rollback()
+                return DEFAULT_SITE_ID
 
 
-async def save_site_to_db(site_data: dict[str, Any]) -> None:
+async def save_site_to_db(site_data: dict[str, Any], *, raise_on_error: bool = False) -> None:
     """Persist a site record into the database."""
     try:
         site_id_raw = site_data.get("id")
@@ -89,41 +137,46 @@ async def save_site_to_db(site_data: dict[str, Any]) -> None:
         try:
             org_uuid = uuid.UUID(str(org_id_raw)) if org_id_raw else None
         except (ValueError, TypeError):
+            if raise_on_error:
+                raise
             org_uuid = None
 
-        sm = get_sessionmaker()
-        async with sm() as session:
-            # Ensure org exists for FK
-            if org_uuid:
-                org_res = await session.execute(select(Organization).where(Organization.id == org_uuid))
-                if org_res.scalar_one_or_none() is None:
-                    session.add(Organization(id=org_uuid, name=f"Org-{str(org_uuid)[:8]}"))
-                    await session.flush()
-            else:
-                org_res = await session.execute(select(Organization).limit(1))
-                first_org = org_res.scalar_one_or_none()
-                if first_org is None:
-                    first_org = Organization(name="Default Border Command")
-                    session.add(first_org)
-                    await session.flush()
-                org_uuid = first_org.id
+        async with _db_write_guard():
+            sm = get_sessionmaker()
+            async with sm() as session:
+                # Ensure org exists for FK
+                if org_uuid:
+                    org_res = await session.execute(select(Organization).where(Organization.id == org_uuid))
+                    if org_res.scalar_one_or_none() is None:
+                        session.add(Organization(id=org_uuid, name=f"Org-{str(org_uuid)[:8]}"))
+                        await session.flush()
+                else:
+                    org_res = await session.execute(select(Organization).limit(1))
+                    first_org = org_res.scalar_one_or_none()
+                    if first_org is None:
+                        first_org = Organization(name="Default Border Command")
+                        session.add(first_org)
+                        await session.flush()
+                    org_uuid = first_org.id
 
-            res = await session.execute(select(Site).where(Site.id == site_uuid))
-            existing = res.scalar_one_or_none()
-            if existing is not None:
-                existing.name = str(site_data.get("name", existing.name))
-                existing.timezone = str(site_data.get("timezone", existing.timezone))
-            else:
-                new_site = Site(
-                    id=site_uuid,
-                    organization_id=org_uuid,
-                    name=str(site_data.get("name", "Site")),
-                    timezone=str(site_data.get("timezone", "UTC")),
-                )
-                session.add(new_site)
-            await session.commit()
+                res = await session.execute(select(Site).where(Site.id == site_uuid))
+                existing = res.scalar_one_or_none()
+                if existing is not None:
+                    existing.name = str(site_data.get("name", existing.name))
+                    existing.timezone = str(site_data.get("timezone", existing.timezone))
+                else:
+                    new_site = Site(
+                        id=site_uuid,
+                        organization_id=org_uuid,
+                        name=str(site_data.get("name", "Site")),
+                        timezone=str(site_data.get("timezone", "UTC")),
+                    )
+                    session.add(new_site)
+                await session.commit()
     except Exception as e:
         logger.warning("save_site_to_db_error", error=str(e), site_id=site_data.get("id"))
+        if raise_on_error:
+            raise
 
 
 async def save_camera_to_db(cam_data: dict[str, Any]) -> None:
@@ -151,59 +204,83 @@ async def save_camera_to_db(cam_data: dict[str, Any]) -> None:
             "_raw_endpoint": cam_data.get("_raw_endpoint"),
         }
 
-        sm = get_sessionmaker()
-        async with sm() as session:
-            # Check if camera exists
-            res = await session.execute(select(DBCamera).where(DBCamera.id == cam_uuid))
-            existing = res.scalar_one_or_none()
-
-            if existing is not None:
-                existing.name = str(cam_data.get("name", existing.name))
-                existing.source_type = str(cam_data.get("source_type", existing.source_type))
-                existing.endpoint = str(cam_data.get("endpoint", existing.endpoint))
-                existing.protocol = str(cam_data.get("protocol", existing.protocol))
-                existing.desired_state = str(cam_data.get("desired_state", existing.desired_state))
-                existing.observed_state = str(cam_data.get("observed_state", existing.observed_state))
-                existing.meta = meta
-            else:
-                new_cam = DBCamera(
-                    id=cam_uuid,
-                    site_id=site_uuid,
-                    name=str(cam_data.get("name", "Camera")),
-                    source_type=str(cam_data.get("source_type", "smartphone_ip_webcam")),
-                    endpoint=str(cam_data.get("endpoint", "")),
-                    protocol=str(cam_data.get("protocol", "http")),
-                    stream_epoch=int(cam_data.get("stream_epoch", 0)),
-                    desired_state=str(cam_data.get("desired_state", "STREAMING")),
-                    observed_state=str(cam_data.get("observed_state", "STREAMING")),
-                    meta=meta,
-                )
-                session.add(new_cam)
-
-            enc = cam_data.get("_enc") or {}
-            enc_user = enc.get("username")
-            enc_pass = enc.get("password")
-            cred_res = await session.execute(
-                select(CredentialReference).where(CredentialReference.camera_id == cam_uuid)
-            )
-            existing_cred = cred_res.scalar_one_or_none()
-            if enc_user or enc_pass:
-                if existing_cred is not None:
-                    existing_cred.username_enc = enc_user
-                    existing_cred.password_enc = enc_pass
-                else:
+        async with _db_write_guard():
+            sm = get_sessionmaker()
+            async with sm() as session:
+                # Ensure target site exists to satisfy FK even for newly-created site UUIDs
+                site_res = await session.execute(select(Site).where(Site.id == site_uuid))
+                if site_res.scalar_one_or_none() is None:
+                    org_res = await session.execute(select(Organization).limit(1))
+                    first_org = org_res.scalar_one_or_none()
+                    if first_org is None:
+                        first_org = Organization(name="Default Border Command")
+                        session.add(first_org)
+                        await session.flush()
+                    site_name = (
+                        "Default Operational Post" if site_uuid == DEFAULT_SITE_ID else f"Site-{str(site_uuid)[:8]}"
+                    )
                     session.add(
-                        CredentialReference(
-                            camera_id=cam_uuid,
-                            username_enc=enc_user,
-                            password_enc=enc_pass,
+                        Site(
+                            id=site_uuid,
+                            organization_id=first_org.id,
+                            name=site_name,
+                            timezone="UTC",
                         )
                     )
-            elif existing_cred is not None:
-                await session.delete(existing_cred)
+                    await session.flush()
 
-            await session.commit()
-            logger.debug("camera_saved_to_db", camera_id=str(cam_uuid))
+                # Check if camera exists
+                res = await session.execute(select(DBCamera).where(DBCamera.id == cam_uuid))
+                existing = res.scalar_one_or_none()
+
+                if existing is not None:
+                    existing.name = str(cam_data.get("name", existing.name))
+                    existing.source_type = str(cam_data.get("source_type", existing.source_type))
+                    existing.endpoint = str(cam_data.get("endpoint", existing.endpoint))
+                    existing.protocol = str(cam_data.get("protocol", existing.protocol))
+                    existing.stream_epoch = int(cam_data.get("stream_epoch", existing.stream_epoch))
+                    existing.desired_state = str(cam_data.get("desired_state", existing.desired_state))
+                    existing.observed_state = str(cam_data.get("observed_state", existing.observed_state))
+                    existing.meta = meta
+                else:
+                    new_cam = DBCamera(
+                        id=cam_uuid,
+                        site_id=site_uuid,
+                        name=str(cam_data.get("name", "Camera")),
+                        source_type=str(cam_data.get("source_type", "smartphone_ip_webcam")),
+                        endpoint=str(cam_data.get("endpoint", "")),
+                        protocol=str(cam_data.get("protocol", "http")),
+                        stream_epoch=int(cam_data.get("stream_epoch", 0)),
+                        desired_state=str(cam_data.get("desired_state", "STREAMING")),
+                        observed_state=str(cam_data.get("observed_state", "STREAMING")),
+                        meta=meta,
+                    )
+                    session.add(new_cam)
+
+                enc = cam_data.get("_enc") or {}
+                enc_user = enc.get("username")
+                enc_pass = enc.get("password")
+                cred_res = await session.execute(
+                    select(CredentialReference).where(CredentialReference.camera_id == cam_uuid)
+                )
+                existing_cred = cred_res.scalar_one_or_none()
+                if enc_user or enc_pass:
+                    if existing_cred is not None:
+                        existing_cred.username_enc = enc_user
+                        existing_cred.password_enc = enc_pass
+                    else:
+                        session.add(
+                            CredentialReference(
+                                camera_id=cam_uuid,
+                                username_enc=enc_user,
+                                password_enc=enc_pass,
+                            )
+                        )
+                elif existing_cred is not None:
+                    await session.delete(existing_cred)
+
+                await session.commit()
+                logger.debug("camera_saved_to_db", camera_id=str(cam_uuid))
     except Exception as e:
         logger.warning("save_camera_to_db_error", error=str(e), camera_id=cam_data.get("id"))
 
@@ -216,11 +293,12 @@ async def delete_camera_from_db(camera_id: str) -> None:
         except (ValueError, TypeError):
             return
 
-        sm = get_sessionmaker()
-        async with sm() as session:
-            await session.execute(delete(DBCamera).where(DBCamera.id == cam_uuid))
-            await session.commit()
-            logger.debug("camera_deleted_from_db", camera_id=camera_id)
+        async with _db_write_guard():
+            sm = get_sessionmaker()
+            async with sm() as session:
+                await session.execute(delete(DBCamera).where(DBCamera.id == cam_uuid))
+                await session.commit()
+                logger.debug("camera_deleted_from_db", camera_id=camera_id)
     except Exception as e:
         logger.warning("delete_camera_from_db_error", error=str(e), camera_id=camera_id)
 
@@ -233,17 +311,18 @@ async def save_outbox_event_to_db(entry: OutboxEntry) -> None:
         except (ValueError, TypeError):
             evt_uuid = uuid.uuid4()
 
-        sm = get_sessionmaker()
-        async with sm() as session:
-            db_outbox = DBOutbox(
-                id=evt_uuid,
-                topic=entry.topic,
-                payload=entry.payload,
-                status=entry.status,
-                dedup_key=entry.dedup_key,
-            )
-            session.add(db_outbox)
-            await session.commit()
+        async with _db_write_guard():
+            sm = get_sessionmaker()
+            async with sm() as session:
+                db_outbox = DBOutbox(
+                    id=evt_uuid,
+                    topic=entry.topic,
+                    payload=entry.payload,
+                    status=entry.status,
+                    dedup_key=entry.dedup_key,
+                )
+                session.add(db_outbox)
+                await session.commit()
     except Exception as e:
         logger.warning("save_outbox_event_error", error=str(e), event_id=entry.id)
 
@@ -251,11 +330,12 @@ async def save_outbox_event_to_db(entry: OutboxEntry) -> None:
 async def clear_outbox_events_from_db() -> int:
     """Clear all outbox events from the durable database."""
     try:
-        sm = get_sessionmaker()
-        async with sm() as session:
-            res = await session.execute(delete(DBOutbox))
-            await session.commit()
-            return int(getattr(res, "rowcount", 0) or 0)
+        async with _db_write_guard():
+            sm = get_sessionmaker()
+            async with sm() as session:
+                res = await session.execute(delete(DBOutbox))
+                await session.commit()
+                return int(getattr(res, "rowcount", 0) or 0)
     except Exception as e:
         logger.warning("clear_outbox_events_error", error=str(e))
         return 0
@@ -272,7 +352,13 @@ def _drain_pending_mirrors(sync_session) -> None:
     pending = sync_session.info.pop(_PENDING_MIRRORS_KEY, [])
     sync_session.info.pop(_MIRROR_LISTENERS_ARMED_KEY, None)
     for item in pending:
-        transactional_write(item["event"], dedup_key=item["key"], topics=item["topics"], entry_id=item["entry_id"])
+        transactional_write(
+            item["event"],
+            dedup_key=item["key"],
+            topics=item["topics"],
+            entry_id=item["entry_id"],
+            persist_to_db=False,
+        )
 
 
 def _discard_pending_mirrors(sync_session, previous_transaction) -> None:
@@ -386,124 +472,127 @@ async def init_persistence(settings: Settings | None = None) -> None:
         await ensure_default_hierarchy(settings)
 
         # 1. Restore Cameras
-        sm = get_sessionmaker(settings)
-        async with sm() as session:
-            res = await session.execute(select(DBCamera))
-            saved_cameras = res.scalars().all()
-            cred_rows = (await session.execute(select(CredentialReference))).scalars().all()
-            cred_map = {str(c.camera_id): c for c in cred_rows}
-
-            for cam in saved_cameras:
-                cam_id = str(cam.id)
-                if cam_id in _CAMERAS:
-                    continue  # already loaded
-
-                meta = cam.meta or {}
-                if meta.get("temporary"):
-                    continue  # skip temporary camera test feeds
-
-                cred = cred_map.get(cam_id)
-                enc_dict = {
-                    "username": cred.username_enc if cred else None,
-                    "password": cred.password_enc if cred else None,
-                }
-                has_creds = bool(enc_dict["username"] or enc_dict["password"])
-                cam_data: dict[str, Any] = {
-                    "id": cam_id,
-                    "name": cam.name,
-                    "site_id": str(cam.site_id),
-                    "source_type": cam.source_type,
-                    "endpoint": cam.endpoint,
-                    "protocol": cam.protocol,
-                    "stream_epoch": cam.stream_epoch,
-                    "desired_state": cam.desired_state,
-                    "observed_state": cam.observed_state,
-                    "has_credentials": has_creds,
-                    "temporary": False,
-                    "created_at": cam.created_at.timestamp() if cam.created_at else time.time(),
-                    "_enc": enc_dict,
-                }
-
-                if meta.get("fence"):
-                    cam_data["fence"] = meta["fence"]
-                if meta.get("zones"):
-                    cam_data["zones"] = meta["zones"]
-                if meta.get("_raw_endpoint"):
-                    cam_data["_raw_endpoint"] = meta["_raw_endpoint"]
-
-                _CAMERAS[cam_id] = cam_data
-
-                # Initialize State Machine
-                cam_sm = CameraStateMachine(camera_id=cam_id)
-                if cam.desired_state == "DISABLED":
-                    cam_sm.disable()
-                else:
-                    cam_sm.transition(CameraState.VALIDATING, reason="restored_from_db", safe_message="Validating")
-                    cam_sm.transition(CameraState.SAVING, reason="restored_from_db", safe_message="Saving")
-                    cam_sm.transition(CameraState.STARTING, reason="restored_from_db", safe_message="Restored")
-                    cam_sm.transition(CameraState.STREAMING, reason="restored_from_db", safe_message="Streaming")
-                _STATE_MACHINES[cam_id] = cam_sm
-
-                # Initialize playback if file camera
-                if cam.source_type == "video_footage":
-                    _PLAYBACK[cam_id] = {
-                        "state": "playing",
-                        "position_seconds": 0.0,
-                        "duration_seconds": None,
-                        "fps": None,
-                    }
-
-                # Start worker if not disabled and not synthetic
-                if cam.desired_state != "DISABLED" and not (cam.endpoint and cam.endpoint.startswith("synthetic://")):
-                    _start_camera_worker(cam_id)
-
-            logger.info("cameras_restored_from_db", count=len(saved_cameras))
-
-            # 2. Restore recent events to timeline (up to 500)
-            ev_res = await session.execute(select(DBOutbox).order_by(DBOutbox.created_at.desc()).limit(500))
-            saved_events = ev_res.scalars().all()
-
-            with OUTBOX_LOCK:
-                existing_ids = {e.get("id") for e in _EVENTS if e.get("id")}
-                # Reverse to append oldest first
-                for se in reversed(saved_events):
-                    if str(se.id) not in existing_ids and isinstance(se.payload, dict):
-                        _EVENTS.append(se.payload)
-                        outbox_ent = OutboxEntry(
-                            id=str(se.id),
-                            topic=se.topic,
-                            payload=se.payload,
-                            dedup_key=se.dedup_key,
-                            status=se.status,
-                            created_at=se.created_at.timestamp() if se.created_at else time.time(),
-                        )
-                        _OUTBOX.append(outbox_ent)
-                        _OUTBOX_ID_INDEX[outbox_ent.id] = outbox_ent
-                        if se.dedup_key:
-                            _DEDUP_OUTBOX_INDEX[se.dedup_key] = outbox_ent
-                            if isinstance(se.payload, dict):
-                                _DEDUP_EVENT_INDEX[se.dedup_key] = se.payload
-                        existing_ids.add(str(se.id))
-                    elif not isinstance(se.payload, dict):
-                        logger.debug("restore_skipped_non_dict_payload", outbox_id=str(se.id))
-
-            logger.info("events_restored_from_db", count=len(saved_events))
-
-        # Restore sites from database into _SITES
-        try:
-            from ibvap.api.routes.sites import _SITES
-
+        async with _db_write_guard():
+            sm = get_sessionmaker(settings)
             async with sm() as session:
-                sites_res = await session.execute(select(Site))
-                for s in sites_res.scalars():
-                    _SITES[str(s.id)] = {
-                        "id": str(s.id),
-                        "organization_id": str(s.organization_id),
-                        "name": s.name,
-                        "timezone": s.timezone,
+                res = await session.execute(select(DBCamera))
+                saved_cameras = res.scalars().all()
+                cred_rows = (await session.execute(select(CredentialReference))).scalars().all()
+                cred_map = {str(c.camera_id): c for c in cred_rows}
+
+                for cam in saved_cameras:
+                    cam_id = str(cam.id)
+                    if cam_id in _CAMERAS:
+                        continue  # already loaded
+
+                    meta = cam.meta or {}
+                    if meta.get("temporary"):
+                        continue  # skip temporary camera test feeds
+
+                    cred = cred_map.get(cam_id)
+                    enc_dict = {
+                        "username": cred.username_enc if cred else None,
+                        "password": cred.password_enc if cred else None,
                     }
-        except Exception:
-            pass
+                    has_creds = bool(enc_dict["username"] or enc_dict["password"])
+                    cam_data: dict[str, Any] = {
+                        "id": cam_id,
+                        "name": cam.name,
+                        "site_id": str(cam.site_id),
+                        "source_type": cam.source_type,
+                        "endpoint": cam.endpoint,
+                        "protocol": cam.protocol,
+                        "stream_epoch": cam.stream_epoch,
+                        "desired_state": cam.desired_state,
+                        "observed_state": cam.observed_state,
+                        "has_credentials": has_creds,
+                        "temporary": False,
+                        "created_at": cam.created_at.timestamp() if cam.created_at else time.time(),
+                        "_enc": enc_dict,
+                    }
+
+                    if meta.get("fence"):
+                        cam_data["fence"] = meta["fence"]
+                    if meta.get("zones"):
+                        cam_data["zones"] = meta["zones"]
+                    if meta.get("_raw_endpoint"):
+                        cam_data["_raw_endpoint"] = meta["_raw_endpoint"]
+
+                    _CAMERAS[cam_id] = cam_data
+
+                    # Initialize State Machine
+                    cam_sm = CameraStateMachine(camera_id=cam_id, stream_epoch=cam.stream_epoch)
+                    if cam.desired_state == "DISABLED":
+                        cam_sm.disable()
+                    else:
+                        cam_sm.transition(CameraState.VALIDATING, reason="restored_from_db", safe_message="Validating")
+                        cam_sm.transition(CameraState.SAVING, reason="restored_from_db", safe_message="Saving")
+                        cam_sm.transition(CameraState.STARTING, reason="restored_from_db", safe_message="Restored")
+                        cam_sm.transition(CameraState.STREAMING, reason="restored_from_db", safe_message="Streaming")
+                    _STATE_MACHINES[cam_id] = cam_sm
+
+                    # Initialize playback if file camera
+                    if cam.source_type == "video_footage":
+                        _PLAYBACK[cam_id] = {
+                            "state": "playing",
+                            "position_seconds": 0.0,
+                            "duration_seconds": None,
+                            "fps": None,
+                        }
+
+                    # Start worker if not disabled and not synthetic
+                    if cam.desired_state != "DISABLED" and not (
+                        cam.endpoint and cam.endpoint.startswith("synthetic://")
+                    ):
+                        await asyncio.to_thread(_start_camera_worker, cam_id)
+
+                logger.info("cameras_restored_from_db", count=len(saved_cameras))
+
+                # 2. Restore recent events to timeline (up to 500)
+                ev_res = await session.execute(select(DBOutbox).order_by(DBOutbox.created_at.desc()).limit(500))
+                saved_events = ev_res.scalars().all()
+
+                with OUTBOX_LOCK:
+                    existing_ids = {e.get("id") for e in _EVENTS if e.get("id")}
+                    # Reverse to append oldest first
+                    for se in reversed(saved_events):
+                        if str(se.id) not in existing_ids and isinstance(se.payload, dict):
+                            _EVENTS.append(se.payload)
+                            outbox_ent = OutboxEntry(
+                                id=str(se.id),
+                                topic=se.topic,
+                                payload=se.payload,
+                                dedup_key=se.dedup_key,
+                                status=se.status,
+                                created_at=se.created_at.timestamp() if se.created_at else time.time(),
+                            )
+                            _OUTBOX.append(outbox_ent)
+                            _OUTBOX_ID_INDEX[outbox_ent.id] = outbox_ent
+                            if se.dedup_key:
+                                _DEDUP_OUTBOX_INDEX[se.dedup_key] = outbox_ent
+                                if isinstance(se.payload, dict):
+                                    _DEDUP_EVENT_INDEX[se.dedup_key] = se.payload
+                            existing_ids.add(str(se.id))
+                        elif not isinstance(se.payload, dict):
+                            logger.debug("restore_skipped_non_dict_payload", outbox_id=str(se.id))
+
+                logger.info("events_restored_from_db", count=len(saved_events))
+
+            # Restore sites from database into _SITES
+            try:
+                from ibvap.api.routes.sites import _SITES
+
+                async with sm() as session:
+                    sites_res = await session.execute(select(Site))
+                    for s in sites_res.scalars():
+                        _SITES[str(s.id)] = {
+                            "id": str(s.id),
+                            "organization_id": str(s.organization_id),
+                            "name": s.name,
+                            "timezone": s.timezone,
+                        }
+            except Exception:
+                pass
 
     except Exception as e:
         logger.error("persistence_initialization_error", error=str(e))

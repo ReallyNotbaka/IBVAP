@@ -56,26 +56,46 @@ def normalize_plate(text: str) -> str:
 
 
 class PlateDetector:
-    """Morphological license plate detector operating on vehicle crops."""
+    """Multi-scale morphological & heuristic license plate detector for vehicle crops."""
 
     def __init__(
         self,
         min_ar: float = 0.8,
-        max_ar: float = 6.0,
-        min_area_ratio: float = 0.003,
+        max_ar: float = 6.5,
+        min_area_ratio: float = 0.002,
         max_area_ratio: float = 0.45,
     ) -> None:
         self.min_ar = min_ar
         self.max_ar = max_ar
         self.min_area_ratio = min_area_ratio
         self.max_area_ratio = max_area_ratio
-        # Cached kernel: avoids a getStructuringElement alloc per vehicle crop.
-        self._close_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (17, 3))
+        self._kernel_cache: dict[tuple[int, int], np.ndarray] = {}
+
+    def _get_close_kernel(self, kw: int, kh: int) -> np.ndarray:
+        key = (kw, kh)
+        k = self._kernel_cache.get(key)
+        if k is None:
+            k = cv2.getStructuringElement(cv2.MORPH_RECT, key)
+            self._kernel_cache[key] = k
+        return k
+
+    @staticmethod
+    def _box_iou(
+        a: tuple[float, float, float, float],
+        b: tuple[float, float, float, float],
+    ) -> float:
+        ox = min(a[2], b[2]) - max(a[0], b[0])
+        oy = min(a[3], b[3]) - max(a[1], b[1])
+        if ox <= 0.0 or oy <= 0.0:
+            return 0.0
+        inter = ox * oy
+        union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+        return inter / union if union > 0.0 else 0.0
 
     def detect(self, vehicle_crop: np.ndarray) -> list[tuple[float, float, float, float]]:
-        """Localize plate candidates using morphological operations and vertical gradient energy.
+        """Localize and score plate candidates using multi-scale gradient energy.
 
-        Returns list of normalized bounding boxes (x1, y1, x2, y2).
+        Returns list of normalized bounding boxes (x1, y1, x2, y2) ranked by plate likelihood.
         """
         if vehicle_crop.size == 0 or len(vehicle_crop.shape) < 2:
             return []
@@ -86,53 +106,117 @@ class PlateDetector:
 
         if len(vehicle_crop.shape) == 3 and vehicle_crop.shape[2] == 3:
             gray = cv2.cvtColor(vehicle_crop, cv2.COLOR_BGR2GRAY)
+        elif len(vehicle_crop.shape) == 3 and vehicle_crop.shape[2] == 4:
+            gray = cv2.cvtColor(vehicle_crop, cv2.COLOR_BGRA2GRAY)
         elif len(vehicle_crop.shape) == 3 and vehicle_crop.shape[2] == 1:
             gray = vehicle_crop[:, :, 0]
         else:
             gray = vehicle_crop
 
-        # Gaussian blur to reduce noise
-        blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+        # Enhance local contrast for a second pass on shadowed/high-glare medium+ crops
+        blurred_raw = cv2.GaussianBlur(gray, (5, 5), 0)
+        sobel_raw = cv2.convertScaleAbs(cv2.Sobel(blurred_raw, cv2.CV_16S, 1, 0, ksize=3))
+        _, thresh_raw = cv2.threshold(sobel_raw, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
 
-        # Sobel vertical gradient (dx=1, dy=0) highlights high-frequency vertical character edges
-        sobel = cv2.Sobel(blurred, cv2.CV_16S, 1, 0, ksize=3)
-        sobel = cv2.convertScaleAbs(sobel)
-
-        # Otsu thresholding to binary image
-        _, thresh = cv2.threshold(sobel, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-
-        # Morphological closing with rectangular kernel (17, 3) to merge characters into plate blob
-        closed = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, self._close_kernel)
-
-        # Find external contours
-        contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        kw_primary = max(11, min(27, int(round(w * 0.032)) | 1))
+        passes: list[tuple[np.ndarray, int]] = [(thresh_raw, kw_primary)]
+        if w >= 240:
+            kw_fine = max(9, min(19, int(round(w * 0.022)) | 1))
+            if kw_fine != kw_primary:
+                passes.append((thresh_raw, kw_fine))
+        if w >= 120 and h >= 80:
+            clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+            proc_gray = clahe.apply(gray)
+            blurred_clahe = cv2.GaussianBlur(proc_gray, (5, 5), 0)
+            sobel_clahe = cv2.convertScaleAbs(cv2.Sobel(blurred_clahe, cv2.CV_16S, 1, 0, ksize=3))
+            _, thresh_clahe = cv2.threshold(sobel_clahe, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            passes.append((thresh_clahe, max(9, min(19, int(round(w * 0.022)) | 1))))
 
         total_area = float(w * h)
-        boxes: list[tuple[float, float, float, float]] = []
+        scored_boxes: list[tuple[float, tuple[float, float, float, float]]] = []
 
-        for cnt in contours:
-            x, y, bw, bh = cv2.boundingRect(cnt)
-            if bh < 10 or bw < 35:
+        for thresh, kw in passes:
+            closed = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, self._get_close_kernel(kw, 3))
+            contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+            for cnt in contours:
+                x, y, bw, bh = cv2.boundingRect(cnt)
+                if bh < 10 or bw < 32:
+                    continue
+
+                aspect = bw / float(bh)
+                if not (self.min_ar <= aspect <= self.max_ar):
+                    continue
+
+                area = float(bw * bh)
+                area_ratio = area / total_area
+                if not (self.min_area_ratio <= area_ratio <= self.max_area_ratio):
+                    continue
+
+                # Score plate likelihood: aspect ratio, character edge transitions, vertical prior
+                roi_thresh = thresh[y : y + bh, x : x + bw]
+                edge_density = float(np.count_nonzero(roi_thresh)) / area
+                if edge_density < 0.05:
+                    continue
+
+                roi_gray = gray[y : y + bh, x : x + bw]
+                contrast = float(np.std(roi_gray))
+                if contrast < 12.0:
+                    continue
+
+                # Character-stroke horizontal transitions across the center horizontal strip
+                mid_y1 = max(0, int(bh * 0.30))
+                mid_y2 = min(bh, max(mid_y1 + 1, int(bh * 0.70)))
+                mid_strip = roi_gray[mid_y1:mid_y2, :]
+                row_profile = np.mean(mid_strip, axis=0)
+                mid_thresh = 0.5 * (float(np.min(row_profile)) + float(np.max(row_profile)))
+                transitions = int(np.count_nonzero(np.diff(row_profile > mid_thresh)))
+
+                score = 0.0
+                if 2.0 <= aspect <= 5.5:
+                    score += 1.6
+                elif 1.2 <= aspect < 2.0:
+                    score += 0.8
+
+                # Real plates typically have 6..40 character edge transitions
+                if 6 <= transitions <= 40:
+                    score += 1.4
+                elif transitions >= 4:
+                    score += 0.5
+                else:
+                    score -= 0.8
+
+                score += min(1.0, contrast / 45.0)
+                score += min(0.8, edge_density * 2.5)
+
+                # Vertical location prior: front/rear plates typically sit in lower-middle [0.22..0.92]
+                y_center_n = (y + bh * 0.5) / h
+                if 0.22 <= y_center_n <= 0.92:
+                    score += 0.8
+                elif y_center_n < 0.16:
+                    score -= 1.2
+
+                # Reasonable size prior inside vehicle bbox (avoid half-car merged blobs unless bumper ROI)
+                if 0.004 <= area_ratio <= 0.18:
+                    score += 0.6
+                elif area_ratio > 0.28:
+                    score -= 0.6
+
+                x1_norm = max(0.0, min(1.0, float(x) / w))
+                y1_norm = max(0.0, min(1.0, float(y) / h))
+                x2_norm = max(0.0, min(1.0, float(x + bw) / w))
+                y2_norm = max(0.0, min(1.0, float(y + bh) / h))
+                scored_boxes.append((score, (x1_norm, y1_norm, x2_norm, y2_norm)))
+
+        scored_boxes.sort(key=lambda item: item[0], reverse=True)
+        deduped: list[tuple[float, float, float, float]] = []
+        for _, box in scored_boxes:
+            if any(self._box_iou(box, kept) > 0.55 for kept in deduped):
                 continue
-
-            aspect = bw / float(bh)
-            if not (self.min_ar <= aspect <= self.max_ar):
-                continue
-
-            area = float(bw * bh)
-            area_ratio = area / total_area
-            if not (self.min_area_ratio <= area_ratio <= self.max_area_ratio):
-                continue
-
-            x1_norm = max(0.0, min(1.0, float(x) / w))
-            y1_norm = max(0.0, min(1.0, float(y) / h))
-            x2_norm = max(0.0, min(1.0, float(x + bw) / w))
-            y2_norm = max(0.0, min(1.0, float(y + bh) / h))
-            boxes.append((x1_norm, y1_norm, x2_norm, y2_norm))
-
-        # Sort candidate boxes by area descending
-        boxes.sort(key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), reverse=True)
-        return boxes
+            deduped.append(box)
+            if len(deduped) >= 8:
+                break
+        return deduped
 
 
 PlateDetectorStub = PlateDetector
@@ -166,6 +250,8 @@ class OCRReader:
             return 0.0
         if len(crop.shape) == 3 and crop.shape[2] == 3:
             gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        elif len(crop.shape) == 3 and crop.shape[2] == 4:
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGRA2GRAY)
         elif len(crop.shape) == 3 and crop.shape[2] == 1:
             gray = crop[:, :, 0]
         else:
@@ -205,35 +291,103 @@ class OCRReader:
                     )
 
             with self._predict_lock:
-                results = self._paddle_ocr.predict(input=plate_crop)
+                # Upscale tiny plate crops and add border margin so edge glyphs are not clipped.
+                ch, cw = plate_crop.shape[:2]
+                if plate_crop.ndim == 2:
+                    ocr_img = cv2.cvtColor(plate_crop, cv2.COLOR_GRAY2BGR)
+                elif plate_crop.ndim == 3 and plate_crop.shape[2] == 4:
+                    ocr_img = cv2.cvtColor(plate_crop, cv2.COLOR_BGRA2BGR)
+                elif plate_crop.ndim == 3 and plate_crop.shape[2] == 1:
+                    ocr_img = cv2.cvtColor(plate_crop[:, :, 0], cv2.COLOR_GRAY2BGR)
+                else:
+                    ocr_img = plate_crop
+                if ch < 64 and ch > 0 and cw > 0:
+                    scale = min(3.0, 64.0 / ch)
+                    ocr_img = cv2.resize(
+                        ocr_img,
+                        (max(1, int(round(cw * scale))), max(1, int(round(ch * scale)))),
+                        interpolation=cv2.INTER_CUBIC,
+                    )
+                pad = max(8, int(round(ocr_img.shape[0] * 0.14)))
+                border_val = [int(v) for v in np.median(ocr_img[0, :, :], axis=0)]
+                ocr_img = cv2.copyMakeBorder(
+                    ocr_img,
+                    pad,
+                    pad,
+                    pad,
+                    pad,
+                    cv2.BORDER_CONSTANT,
+                    value=border_val,
+                )
+
+                results = self._paddle_ocr.predict(input=ocr_img)
+                candidates: list[PlateCandidate] = []
+                oh, ow = ocr_img.shape[:2]
+                for result in results:
+                    if isinstance(result, Mapping):
+                        data: Mapping[str, Any] = result
+                    else:
+                        json_value = getattr(result, "json", None)
+                        parsed = json_value() if callable(json_value) else json_value
+                        if not isinstance(parsed, Mapping):
+                            continue
+                        data = parsed
+                    texts = data.get("rec_texts", [])
+                    scores = data.get("rec_scores", [])
+                    boxes = data.get("rec_boxes", [])
+                    raw_items: list[tuple[str, float, tuple[float, float, float, float]]] = []
+                    for index, text in enumerate(texts):
+                        norm = normalize_plate(str(text))
+                        if not norm:
+                            continue
+                        confidence = float(scores[index]) if index < len(scores) else 0.0
+                        if confidence <= 0.15:
+                            continue
+                        box = boxes[index] if index < len(boxes) else None
+                        bbox_norm = self._normalize_box(box, ow, oh)
+                        raw_items.append((norm, confidence, bbox_norm))
+                        candidates.append(PlateCandidate(norm, confidence, quality, bbox_norm))
+
+                    # Merge stacked 2-line plates (e.g., 2-row motorcycle / US / EU plates)
+                    if len(raw_items) >= 2:
+                        sorted_items = sorted(raw_items, key=lambda it: (it[2][1] + it[2][3]) * 0.5)
+                        for idx_a in range(len(sorted_items) - 1):
+                            t1, c1, b1 = sorted_items[idx_a]
+                            t2, c2, b2 = sorted_items[idx_a + 1]
+                            x_overlap = min(b1[2], b2[2]) - max(b1[0], b2[0])
+                            min_w = max(1e-4, min(b1[2] - b1[0], b2[2] - b2[0]))
+                            h_avg = max(1e-4, 0.5 * ((b1[3] - b1[1]) + (b2[3] - b2[1])))
+                            y_gap = b2[1] - b1[3]
+                            merged = t1 + t2
+                            if (
+                                len(t1) >= 2
+                                and len(t2) >= 2
+                                and 5 <= len(merged) <= 10
+                                and (x_overlap / min_w) >= 0.35
+                                and -0.3 * h_avg <= y_gap <= 1.2 * h_avg
+                                and min(c1, c2) >= 0.60
+                                and any(ch_c.isdigit() for ch_c in merged)
+                            ):
+                                union_box = (
+                                    min(b1[0], b2[0]),
+                                    min(b1[1], b2[1]),
+                                    max(b1[2], b2[2]),
+                                    max(b1[3], b2[3]),
+                                )
+                                candidates.append(
+                                    PlateCandidate(merged, min(c1, c2), quality, union_box)
+                                )
+                return candidates
         except Exception as e:
             logger.warning("paddle_ocr_failed", extra={"error": str(e)[:200]})
-            self._paddle_ocr = None
-            self._paddle_last_error_at = time.monotonic()
+            with self._predict_lock:
+                self._paddle_ocr = None
+                self._paddle_last_error_at = time.monotonic()
             return []
-        candidates: list[PlateCandidate] = []
-        for result in results:
-            if isinstance(result, Mapping):
-                data: Mapping[str, Any] = result
-            else:
-                json_value = getattr(result, "json", None)
-                parsed = json_value() if callable(json_value) else json_value
-                if not isinstance(parsed, Mapping):
-                    continue
-                data = parsed
-            texts = data.get("rec_texts", [])
-            scores = data.get("rec_scores", [])
-            boxes = data.get("rec_boxes", [])
-            for index, text in enumerate(texts):
-                confidence = float(scores[index]) if index < len(scores) else 0.0
-                box = boxes[index] if index < len(boxes) else None
-                bbox_norm = self._normalize_box(box, plate_crop.shape[1], plate_crop.shape[0])
-                candidates.append(PlateCandidate(normalize_plate(str(text)), confidence, quality, bbox_norm))
-        return candidates
 
     @staticmethod
     def _normalize_box(box: Any, width: int, height: int) -> tuple[float, float, float, float]:
-        if box is None:
+        if box is None or width <= 0 or height <= 0:
             return (0.0, 0.0, 1.0, 1.0)
         coords = np.asarray(box).reshape(-1, 2)
         if len(coords) < 2:
@@ -365,6 +519,30 @@ class ANPRPipeline:
         with self._lock:
             return self._history.get((stream_epoch, vehicle_id), []).count(text)
 
+    @staticmethod
+    def _score_plate_candidate(text: str, confidence: float, quality: float) -> float:
+        """Rank OCR strings so real alphanumeric plates outscore vehicle brand decals/noise."""
+        has_alpha = any(c.isalpha() for c in text)
+        has_digit = any(c.isdigit() for c in text)
+        length = len(text)
+        score = float(confidence)
+        if has_alpha and has_digit:
+            score += 0.35
+        elif has_digit:
+            score -= 0.10
+        else:
+            # Pure letters (e.g., IVECO, VOLVO, WESTOL, COOPER) are almost always decals
+            score -= 0.45
+
+        if has_digit and 5 <= length <= 9:
+            score += 0.12
+        elif length > 10:
+            score -= 0.15
+
+        if quality >= 30.0:
+            score += 0.02
+        return score
+
     def process_vehicle_crop(
         self,
         vehicle_crop: np.ndarray,
@@ -379,14 +557,22 @@ class ANPRPipeline:
         h, w = vehicle_crop.shape[:2]
         boxes = plate_boxes if plate_boxes is not None else self.detector.detect(vehicle_crop)
         candidates: list[PlateCandidate] = []
+        best_early_score = 0.0
 
         if boxes:
-            for box in boxes:
+            for box in boxes[:6]:
                 x1_n, y1_n, x2_n, y2_n = box
-                bx1 = max(0, int(round(x1_n * w)))
-                by1 = max(0, int(round(y1_n * h)))
-                bx2 = min(w, int(round(x2_n * w)))
-                by2 = min(h, int(round(y2_n * h)))
+                bw_n = max(1e-4, x2_n - x1_n)
+                bh_n = max(1e-4, y2_n - y1_n)
+                # Slight margin expansion preserves first/last plate characters from tight contour edges
+                x1_pad = max(0.0, x1_n - 0.10 * bw_n)
+                y1_pad = max(0.0, y1_n - 0.14 * bh_n)
+                x2_pad = min(1.0, x2_n + 0.10 * bw_n)
+                y2_pad = min(1.0, y2_n + 0.14 * bh_n)
+                bx1 = max(0, int(round(x1_pad * w)))
+                by1 = max(0, int(round(y1_pad * h)))
+                bx2 = min(w, int(round(x2_pad * w)))
+                by2 = min(h, int(round(y2_pad * h)))
 
                 if bx2 <= bx1 or by2 <= by1:
                     continue
@@ -403,19 +589,28 @@ class ANPRPipeline:
                             bbox_norm=cand_box,
                         )
                     )
+                    norm_c = normalize_plate(cand.text)
+                    if len(norm_c) >= 5 and any(ch.isdigit() for ch in norm_c) and any(ch.isalpha() for ch in norm_c):
+                        best_early_score = max(best_early_score, cand.confidence)
+                if best_early_score >= 0.90:
+                    break
         # No detector boxes -> no result. The old blind center-crop fallback
         # OCR'd bumper/grille texture into hallucinated plates.
 
-        valid_cands: list[tuple[PlateCandidate, str]] = []
+        valid_cands: list[tuple[float, PlateCandidate, str]] = []
         for c in candidates:
             norm_text = normalize_plate(c.text)
-            if len(norm_text) >= 4:
-                valid_cands.append((c, norm_text))
+            if len(norm_text) < 4:
+                continue
+            rank_score = self._score_plate_candidate(norm_text, c.confidence, c.quality)
+            if rank_score < 0.70:
+                continue
+            valid_cands.append((rank_score, c, norm_text))
 
         if not valid_cands:
             return None
 
-        best_cand, best_text = max(valid_cands, key=lambda pair: (pair[0].confidence, pair[0].quality))
+        _, best_cand, best_text = max(valid_cands, key=lambda item: (item[0], item[1].confidence, item[1].quality))
         consensus_text = self.consensus_for(vehicle_id, best_text, stream_epoch=stream_epoch)
         # No single-sample lock: report only with >= 2 agreeing votes.
         consensus = consensus_text if self.votes_for(vehicle_id, consensus_text, stream_epoch) >= 2 else None
@@ -458,7 +653,7 @@ class SightingsStore:
         timestamp: float | None = None,
         bbox_norm: tuple[float, float, float, float] | None = None,
     ) -> PlateSighting:
-        ts = timestamp or time.time()
+        ts = time.time() if timestamp is None else timestamp
         norm_plate = normalize_plate(plate_text)
         key = (camera_id, norm_plate)
         with self._lock:
@@ -482,7 +677,9 @@ class SightingsStore:
             self._recent_index[key] = sighting
             if len(self._sightings) > self.max_sightings:
                 old = self._sightings.pop(0)
-                self._recent_index.pop((old.camera_id, old.plate_text), None)
+                old_key = (old.camera_id, old.plate_text)
+                if self._recent_index.get(old_key) is old:
+                    self._recent_index.pop(old_key, None)
             return sighting
 
     def query_sightings(
@@ -503,10 +700,13 @@ class SightingsStore:
 
 
 _GLOBAL_SIGHTINGS_STORE: SightingsStore | None = None
+_SIGHTINGS_LOCK = threading.Lock()
 
 
 def get_sightings_store() -> SightingsStore:
     global _GLOBAL_SIGHTINGS_STORE
     if _GLOBAL_SIGHTINGS_STORE is None:
-        _GLOBAL_SIGHTINGS_STORE = SightingsStore()
+        with _SIGHTINGS_LOCK:
+            if _GLOBAL_SIGHTINGS_STORE is None:
+                _GLOBAL_SIGHTINGS_STORE = SightingsStore()
     return _GLOBAL_SIGHTINGS_STORE

@@ -7,6 +7,7 @@ Phase 3 slice uses in-mem list but preserves same API: atomic write of event+out
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 import time
 import uuid
@@ -48,11 +49,26 @@ _DEDUP_OUTBOX_INDEX: dict[str, OutboxEntry] = {}
 _OUTBOX_ID_INDEX: dict[str, OutboxEntry] = {}
 
 
+_BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _consume_future_exc(fut: Any) -> None:
+    if not fut.cancelled():
+        with contextlib.suppress(Exception):
+            fut.exception()
+
+
+def _on_background_done(task: asyncio.Task[Any]) -> None:
+    _BACKGROUND_TASKS.discard(task)
+    _consume_future_exc(task)
+
+
 def transactional_write(
     event: dict[str, Any],
     dedup_key: str | None = None,
     topics: tuple[str, ...] = ("event.created",),
     entry_id: str | None = None,
+    persist_to_db: bool = True,
 ) -> OutboxEntry:
     """Simulate single PG transaction writing event + outbox. Idempotent via dedup_key.
 
@@ -98,6 +114,7 @@ def transactional_write(
                 _DEDUP_OUTBOX_INDEX.pop(evicted_out.dedup_key, None)
 
     # Non-blocking async C2 webhook dispatch and durable DB outbox persist
+    should_persist_db = persist_to_db and entry_id is None
     try:
         from ibvap.core.dispatcher import dispatch_c2_webhook
         from ibvap.services.persistence import save_outbox_event_to_db
@@ -110,20 +127,20 @@ def transactional_write(
                 curr_loop = None
 
             if curr_loop is main_loop:
-                main_loop.create_task(dispatch_c2_webhook(event))
-                main_loop.create_task(save_outbox_event_to_db(entry))
+                t1 = main_loop.create_task(dispatch_c2_webhook(event))
+                _BACKGROUND_TASKS.add(t1)
+                t1.add_done_callback(_on_background_done)
+                if should_persist_db:
+                    t2 = main_loop.create_task(save_outbox_event_to_db(entry))
+                    _BACKGROUND_TASKS.add(t2)
+                    t2.add_done_callback(_on_background_done)
             else:
-                asyncio.run_coroutine_threadsafe(dispatch_c2_webhook(event), main_loop)
-                asyncio.run_coroutine_threadsafe(save_outbox_event_to_db(entry), main_loop)
-        else:
-            try:
-                loop = asyncio.get_running_loop()
-                if loop.is_running():
-                    loop.create_task(dispatch_c2_webhook(event))
-                    loop.create_task(save_outbox_event_to_db(entry))
-            except RuntimeError:
-                pass
-    except (RuntimeError, Exception):
+                f1 = asyncio.run_coroutine_threadsafe(dispatch_c2_webhook(event), main_loop)
+                f1.add_done_callback(_consume_future_exc)
+                if should_persist_db:
+                    f2 = asyncio.run_coroutine_threadsafe(save_outbox_event_to_db(entry), main_loop)
+                    f2.add_done_callback(_consume_future_exc)
+    except RuntimeError:
         pass
 
     return entry

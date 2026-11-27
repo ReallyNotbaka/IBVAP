@@ -230,7 +230,7 @@ class CameraStateMachine:
 
     def compute_retry_delay(self) -> float:
         """Capped exponential with jitter. Call after failure before RECONNECTING."""
-        delay = min(self.max_delay, self.base_delay * (2**self.retry_count))
+        delay = min(self.max_delay, self.base_delay * (2 ** min(self.retry_count, 60)))
         jitter = random.uniform(-0.2 * delay, 0.2 * delay)
         self.retry_count += 1
         return max(0.5, delay + jitter)

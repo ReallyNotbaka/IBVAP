@@ -45,7 +45,13 @@ class DBConfig(BaseModel):
     def validate_url(cls, v: str) -> str:
         valid_prefixes = ("postgresql+asyncpg://", "sqlite+aiosqlite://", "sqlite://", "postgresql://")
         if not any(v.startswith(prefix) for prefix in valid_prefixes):
-            raise ValueError(f"Database URL must start with one of {valid_prefixes}, got: {v}")
+            from ibvap.db import _redact_url
+
+            try:
+                safe_url = _redact_url(v)
+            except Exception:
+                safe_url = "<invalid-url>"
+            raise ValueError(f"Database URL must start with one of {valid_prefixes}, got: {safe_url}")
         return v
 
     @property

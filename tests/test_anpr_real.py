@@ -280,3 +280,82 @@ def test_plate_detector_wider_aspect_and_area_ratios() -> None:
 
     boxes = detector.detect(crop_2row)
     assert len(boxes) >= 1, "Failed to detect 2-row plate with aspect ~1.4"
+
+
+def test_anpr_prefers_alphanumeric_plates_over_brand_decals() -> None:
+    """Brand badges / stickers like IVECO or WESTOLOTTO must never beat real alphanumeric plates."""
+    import numpy as np
+
+    class _MixedOCR(OCRReader):
+        def recognize(self, plate_crop: np.ndarray) -> list[PlateCandidate]:
+            del plate_crop
+            return [
+                PlateCandidate(text="IVECO", confidence=1.0, quality=120.0, bbox_norm=(0.0, 0.0, 1.0, 0.5)),
+                PlateCandidate(text="WESTOL", confidence=1.0, quality=120.0, bbox_norm=(0.0, 0.0, 1.0, 0.5)),
+                PlateCandidate(text="AP48955", confidence=0.95, quality=110.0, bbox_norm=(0.1, 0.5, 0.9, 1.0)),
+            ]
+
+    class _StubPlateDet(PlateDetector):
+        def detect(self, vehicle_crop: np.ndarray) -> list[tuple[float, float, float, float]]:
+            del vehicle_crop
+            return [(0.2, 0.6, 0.8, 0.8)]
+
+    pipeline = ANPRPipeline(detector=_StubPlateDet(), ocr=_MixedOCR())
+    crop = np.full((120, 200, 3), 120, dtype=np.uint8)
+
+    res1 = pipeline.process_vehicle_crop(crop, vehicle_id=1)
+    res2 = pipeline.process_vehicle_crop(crop, vehicle_id=1)
+    assert res1 is not None and res1.plate_text == "AP48955"
+    assert res2 is not None and res2.consensus == "AP48955"
+
+
+def test_anpr_rejects_pure_alpha_brand_word_alone() -> None:
+    """A lone vehicle brand badge with zero digits must not be reported as a plate."""
+
+    class _BrandOnlyOCR(OCRReader):
+        def recognize(self, plate_crop: np.ndarray) -> list[PlateCandidate]:
+            del plate_crop
+            return [PlateCandidate(text="IVECO", confidence=1.0, quality=120.0, bbox_norm=(0.0, 0.0, 1.0, 1.0))]
+
+    class _StubPlateDet(PlateDetector):
+        def detect(self, vehicle_crop: np.ndarray) -> list[tuple[float, float, float, float]]:
+            del vehicle_crop
+            return [(0.2, 0.5, 0.8, 0.7)]
+
+    pipeline = ANPRPipeline(detector=_StubPlateDet(), ocr=_BrandOnlyOCR())
+    crop = np.full((120, 200, 3), 120, dtype=np.uint8)
+    assert pipeline.process_vehicle_crop(crop, vehicle_id=2) is None
+
+
+def test_ocr_reader_merges_two_line_stacked_plates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two-line stacked plates inside one box merge into a single normalized plate candidate."""
+    import sys
+    import types
+
+    class _TwoLinePaddle:
+        def __init__(self, **kwargs: object) -> None:
+            del kwargs
+
+        def predict(self, input: object) -> list:
+            del input
+            return [
+                {
+                    "rec_texts": ["MH12", "DE1234"],
+                    "rec_scores": [0.96, 0.94],
+                    "rec_boxes": [
+                        [[20, 10], [110, 10], [110, 35], [20, 35]],
+                        [[15, 42], [125, 42], [125, 70], [15, 70]],
+                    ],
+                }
+            ]
+
+    fake_mod = types.ModuleType("paddleocr")
+    fake_mod.PaddleOCR = _TwoLinePaddle  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "paddleocr", fake_mod)
+
+    reader = OCRReader(ocr_engine=None, device="cpu")
+    img = np.full((80, 140, 3), 240, dtype=np.uint8)
+    cv2.putText(img, "MH12", (20, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (10, 10, 10), 2)
+    cv2.putText(img, "DE1234", (15, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (10, 10, 10), 2)
+    cands = reader.recognize(img)
+    assert any(c.text == "MH12DE1234" for c in cands)

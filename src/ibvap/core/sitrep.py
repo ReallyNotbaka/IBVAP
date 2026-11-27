@@ -9,6 +9,7 @@ command recommendations.
 from __future__ import annotations
 
 import datetime
+import math
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -66,8 +67,8 @@ def generate_military_sitrep(
     night_sensors: list[str] = []
 
     for cam in cameras:
-        cam_id = str(cam["id"])
-        cam_name = str(cam.get("name", cam_id[:8]))
+        cam_id = str(cam.get("id", ""))
+        cam_name = str(cam.get("name", cam_id[:8] or "camera"))
         obs = observations_map.get(cam_id)
         if not obs:
             continue
@@ -154,13 +155,22 @@ def generate_military_sitrep(
         situation_lines.append(f"INFRARED NIGHT MODE ENGAGED ON: {', '.join(night_sensors)}")
     sections.append(SitrepSection(title="1. PERIMETER SITUATION & SENSOR POSTURE", content=situation_lines))
 
+    def _pct(val: Any) -> int:
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return 0
+        if not math.isfinite(f):
+            return 0
+        return max(0, min(100, int(round(f * 100))))
+
     # 2. Hostile / Intrusion Activity
     intrusion_lines: list[str] = []
     if intrusions:
         for i, breach in enumerate(intrusions, 1):
             intrusion_lines.append(
                 f"INCIDENT #{i:02d}: INTRUSION DETECTED AT [{breach['camera']}] "
-                f"TARGET #{breach['track_id']} ({breach['class'].upper()}) - CONF: {int(breach['confidence'] * 100)}%"
+                f"TARGET #{breach['track_id']} ({breach['class'].upper()}) - CONF: {_pct(breach.get('confidence'))}%"
             )
     else:
         intrusion_lines.append("NO ACTIVE GEOFENCE OR TRIPWIRE BREACHES RECORDED IN CURRENT TIMEFRAME.")
@@ -171,8 +181,8 @@ def generate_military_sitrep(
     if watchlist_matches:
         for m in watchlist_matches:
             watchlist_lines.append(
-                f"TARGET ALERT: [{m['name'].upper()}] - TIER {m['tier']} ({m['threat_level']}) "
-                f"CONFIDENCE: {int(m['score'] * 100)}% DETECTED AT {m['camera']}"
+                f"TARGET ALERT: [{str(m.get('name', 'unknown')).upper()}] - TIER {m['tier']} ({m['threat_level']}) "
+                f"CONFIDENCE: {_pct(m.get('score'))}% DETECTED AT {m['camera']}"
             )
     else:
         watchlist_lines.append("NO WATCHLIST SUSPECT MATCHES DETECTED.")

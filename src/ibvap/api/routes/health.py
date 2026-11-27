@@ -202,7 +202,8 @@ async def health(request: Request) -> HealthResponse:
     try:
         from ibvap.core.remote import storage_pressure
 
-        storage_stat = storage_pressure()
+        pressure = await asyncio.to_thread(storage_pressure)
+        storage_stat = pressure.level.capitalize()
     except Exception:
         pass
 

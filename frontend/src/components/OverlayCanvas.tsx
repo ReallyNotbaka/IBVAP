@@ -90,6 +90,7 @@ export const OverlayCanvas = memo(function OverlayCanvas({
   showLabels = true,
   showConfidence = true,
   selectedTrackId,
+  interactive = true,
   onSelectBox,
 }: {
   boxes: Box[];
@@ -100,12 +101,12 @@ export const OverlayCanvas = memo(function OverlayCanvas({
   showLabels?: boolean;
   showConfidence?: boolean;
   selectedTrackId?: string | null;
+  interactive?: boolean;
   onSelectBox?: (box: Box) => void;
 }) {
   const activePreset: OverlayPreset =
     preset || (mode === "minimal" ? "clean" : "all");
   const uid = useId().replace(/:/g, "");
-  const fBracket = `geometric-bracket-shadow-${uid}`;
   const fSelected = `selected-target-glow-${uid}`;
   const fCritical = `critical-target-glow-${uid}`;
   const fRoi = "roi-intruder-glow";
@@ -138,10 +139,6 @@ export const OverlayCanvas = memo(function OverlayCanvas({
       aria-hidden
     >
       <defs>
-        {/* Fine, crisp geometric drop shadow for bracket contrast */}
-        <filter id={fBracket} x="-20%" y="-20%" width="140%" height="140%">
-          <feDropShadow dx="0" dy="0" stdDeviation="0.8" floodColor="#000000" floodOpacity="0.85" />
-        </filter>
         <filter id={fSelected} x="-25%" y="-25%" width="150%" height="150%">
           <feDropShadow dx="0" dy="0" stdDeviation="1.2" floodColor="#ffffff" floodOpacity="0.9" />
         </filter>
@@ -175,7 +172,11 @@ export const OverlayCanvas = memo(function OverlayCanvas({
           : b.targetName
           ? (b.isCritical ? `CRITICAL: [${b.targetName}]` : `[${b.targetName}]`)
           : b.isPlate
-          ? b.label.toUpperCase()
+          ? (b.vehicleClass && b.plateText
+              ? `${b.vehicleClass.charAt(0).toUpperCase()}${b.vehicleClass.slice(1).toLowerCase()} ${b.plateText.toUpperCase()}`
+              : b.label.includes(" ")
+              ? b.label
+              : b.label.toUpperCase())
           : b.isAlert
           ? b.label
           : b.label.charAt(0).toUpperCase() + b.label.slice(1).toLowerCase();
@@ -213,7 +214,7 @@ export const OverlayCanvas = memo(function OverlayCanvas({
           ? `url(#${fRoi})`
           : b.isAlert
           ? `url(#${fCritical})`
-          : `url(#${fBracket})`;
+          : undefined;
 
         return (
           <g
@@ -221,18 +222,20 @@ export const OverlayCanvas = memo(function OverlayCanvas({
             filter={filterUrl}
           >
             {/* Interactive hit area for 1-click Quick Inspector trigger */}
-            <rect
-              x={bx}
-              y={by}
-              width={bw}
-              height={bh}
-              fill="rgba(255,255,255,0.001)"
-              className="cursor-pointer pointer-events-auto"
-              onClick={(e) => {
-                e.stopPropagation();
-                onSelectBox?.(b);
-              }}
-            />
+            {interactive && (
+              <rect
+                x={bx}
+                y={by}
+                width={bw}
+                height={bh}
+                fill="rgba(255,255,255,0.001)"
+                className="cursor-pointer pointer-events-auto"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectBox?.(b);
+                }}
+              />
+            )}
 
             {/* Unmistakable, high-visibility box for critical targets & alerts (purple outline for ROI intruders) */}
             {b.isAlert && (
@@ -311,14 +314,18 @@ export const OverlayCanvas = memo(function OverlayCanvas({
             {/* Label Micro-Badge */}
             {renderLabels && (
               <g
-                className="cursor-pointer pointer-events-auto"
+                className={interactive ? "cursor-pointer pointer-events-auto" : "pointer-events-none"}
                 data-testid={b.isFenceIntrusion ? "roi-intruder-badge" : b.isAlert ? "critical-target-badge" : undefined}
                 data-roi-intruder={b.isFenceIntrusion ? "true" : undefined}
                 aria-label={b.isFenceIntrusion ? "ROI intruders with a purple outline" : undefined}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectBox?.(b);
-                }}
+                onClick={
+                  interactive
+                    ? (e) => {
+                        e.stopPropagation();
+                        onSelectBox?.(b);
+                      }
+                    : undefined
+                }
               >
                 <rect
                   x={badgeX}
@@ -338,7 +345,7 @@ export const OverlayCanvas = memo(function OverlayCanvas({
                   fontSize={isFace ? 1.3 : b.isAlert ? 1.9 : b.isPlate ? 1.7 : 1.8}
                   fontWeight={b.isAlert ? 700 : b.isPlate ? 700 : 600}
                   letterSpacing={b.isPlate ? "0.04em" : "0.02em"}
-                  fontFamily={b.isPlate ? "ui-monospace, Consolas, monospace" : "Avenir Next, Segoe UI, system-ui, sans-serif"}
+                  fontFamily={b.isPlate ? "Chivo Mono Variable, ui-monospace, Consolas, monospace" : "Archivo Variable, Segoe UI, system-ui, sans-serif"}
                 >
                   <tspan
                     fill={b.isAlert ? "#ffffff" : theme.accent}
@@ -346,9 +353,9 @@ export const OverlayCanvas = memo(function OverlayCanvas({
                   >
                     {formattedLabel}
                   </tspan>
-                  {hasTrack && <tspan fill={b.isAlert ? "#fecaca" : "#94a3b8"} fontFamily="ui-monospace, Consolas, monospace"> #{b.trackId}</tspan>}
+                  {hasTrack && <tspan fill={b.isAlert ? "#fecaca" : "#94a3b8"} fontFamily="Chivo Mono Variable, ui-monospace, Consolas, monospace"> #{b.trackId}</tspan>}
                   {showConfidence && b.confidence !== undefined && (
-                    <tspan fill={b.isAlert ? "#fed7aa" : "#cbd5e1"} fontSize={isFace ? 1.1 : 1.5} fontFamily="ui-monospace, Consolas, monospace">
+                    <tspan fill={b.isAlert ? "#fed7aa" : "#cbd5e1"} fontSize={isFace ? 1.1 : 1.5} fontFamily="Chivo Mono Variable, ui-monospace, Consolas, monospace">
                       {" "}
                       {Math.round(b.confidence * 100)}%
                     </tspan>

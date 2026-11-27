@@ -39,6 +39,28 @@ export function errorMessage(detail: unknown, fallback: string): string {
   }
   return fallback;
 }
+
+async function readErrorDetail(r: Response, fallback: string): Promise<string> {
+  try {
+    if (typeof r.text === "function") {
+      const text = await r.text();
+      if (!text) return fallback;
+      try {
+        const parsed = JSON.parse(text) as { detail?: unknown; safe_message?: string };
+        return errorMessage(parsed.detail ?? parsed.safe_message, text);
+      } catch {
+        return text;
+      }
+    }
+    if (typeof r.json === "function") {
+      const parsed = (await r.json()) as { detail?: unknown; safe_message?: string };
+      return errorMessage(parsed.detail ?? parsed.safe_message, fallback);
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
 export const base = (p: string) => (API_BASE ? `${API_BASE}${p}` : p);
 
 export type Camera = {
@@ -234,14 +256,17 @@ export async function testCamera(payload: {
   username?: string;
   password?: string;
   site_cidr_allowlist?: string[];
+  signal?: AbortSignal;
 }): Promise<TestResult> {
+  const { signal, ...bodyPayload } = payload;
   const r = await fetch(base("/api/v1/cameras/test"), {
     method: "POST",
     headers: authHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify(payload),
+    body: JSON.stringify(bodyPayload),
+    signal,
   });
+  if (!r.ok) throw new Error(await readErrorDetail(r, `test ${r.status}`));
   const j = (await r.json()) as TestResult;
-  if (!r.ok) throw new Error(j.safe_message || `test ${r.status}`);
   return j;
 }
 
@@ -257,13 +282,16 @@ export async function createCamera(payload: {
   source_type?: string;
   protocol?: string;
   temporary?: boolean;
+  signal?: AbortSignal;
 }): Promise<Camera> {
+  const { signal, ...bodyPayload } = payload;
   const r = await fetch(base("/api/v1/cameras"), {
     method: "POST",
     headers: authHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify(payload),
+    body: JSON.stringify(bodyPayload),
+    signal,
   });
-  if (!r.ok) throw new Error(`create ${r.status}: ${await r.text()}`);
+  if (!r.ok) throw new Error(await readErrorDetail(r, `create ${r.status}`));
   return (await r.json()) as Camera;
 }
 
@@ -319,28 +347,36 @@ export async function fetchEvents(
 
 export async function clearEvents(): Promise<{ status: string; deleted_count: number }> {
   const r = await fetch(base("/api/v1/events"), { method: "DELETE", headers: authHeaders() });
-  if (!r.ok) throw new Error(`clear events ${r.status}`);
+  if (!r.ok) throw new Error(await readErrorDetail(r, `clear events ${r.status}`));
   return await r.json();
 }
 
-export async function uploadFootage(file: File): Promise<{ upload_id: string; filename: string; size: number; sha256: string; status: string }> {
+export async function uploadFootage(
+  file: File,
+  signal?: AbortSignal,
+): Promise<{ upload_id: string; filename: string; size: number; sha256: string; status: string }> {
   const form = new FormData();
   form.append("file", file, file.name);
   const r = await fetch(base("/api/v1/uploads"), {
     method: "POST",
     headers: authHeaders(),
     body: form,
+    signal,
   });
-  if (!r.ok) throw new Error(`upload ${r.status}: ${await r.text()}`);
+  if (!r.ok) throw new Error(await readErrorDetail(r, `upload ${r.status}`));
   return (await r.json()) as { upload_id: string; filename: string; size: number; sha256: string; status: string };
 }
 
-export async function finalizeUpload(uploadId: string): Promise<{ upload_id: string; filename: string; status: string; path: string }> {
+export async function finalizeUpload(
+  uploadId: string,
+  signal?: AbortSignal,
+): Promise<{ upload_id: string; filename: string; status: string; path: string }> {
   const r = await fetch(base(`/api/v1/uploads/${uploadId}/finalize`), {
     method: "POST",
     headers: authHeaders(),
+    signal,
   });
-  if (!r.ok) throw new Error(`finalize ${r.status}: ${await r.text()}`);
+  if (!r.ok) throw new Error(await readErrorDetail(r, `finalize ${r.status}`));
   return (await r.json()) as { upload_id: string; filename: string; status: string; path: string };
 }
 
@@ -417,7 +453,7 @@ export async function reconnectCamera(id: string): Promise<Camera> {
     method: "POST",
     headers: authHeaders(),
   });
-  if (!r.ok) throw new Error(`reconnect ${r.status}`);
+  if (!r.ok) throw new Error(await readErrorDetail(r, `reconnect ${r.status}`));
   return (await r.json()) as Camera;
 }
 
@@ -426,7 +462,7 @@ export async function disableCamera(id: string): Promise<Camera> {
     method: "POST",
     headers: authHeaders(),
   });
-  if (!r.ok) throw new Error(`disable ${r.status}`);
+  if (!r.ok) throw new Error(await readErrorDetail(r, `disable ${r.status}`));
   return (await r.json()) as Camera;
 }
 
@@ -435,13 +471,13 @@ export async function enableCamera(id: string): Promise<Camera> {
     method: "POST",
     headers: authHeaders(),
   });
-  if (!r.ok) throw new Error(`enable ${r.status}`);
+  if (!r.ok) throw new Error(await readErrorDetail(r, `enable ${r.status}`));
   return (await r.json()) as Camera;
 }
 
 export async function fetchPlayback(id: string): Promise<PlaybackState> {
   const r = await fetch(base(`/api/v1/cameras/${id}/playback`));
-  if (!r.ok) throw new Error(`playback ${r.status}`);
+  if (!r.ok) throw new Error(await readErrorDetail(r, `playback ${r.status}`));
   return (await r.json()) as PlaybackState;
 }
 
@@ -450,7 +486,7 @@ export async function controlPlayback(id: string, action: "pause" | "resume" | "
     method: "POST",
     headers: authHeaders(),
   });
-  if (!r.ok) throw new Error(`playback ${r.status}`);
+  if (!r.ok) throw new Error(await readErrorDetail(r, `playback ${r.status}`));
   return (await r.json()) as PlaybackState;
 }
 
@@ -466,7 +502,7 @@ export async function setCameraFence(
     headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ polygon, fence_type: type, enabled }),
   });
-  if (!r.ok) throw new Error(`fence ${r.status}`);
+  if (!r.ok) throw new Error(await readErrorDetail(r, `fence ${r.status}`));
   return (await r.json()) as Camera;
 }
 
@@ -475,7 +511,7 @@ export async function deleteCameraFence(id: string): Promise<Camera> {
     method: "DELETE",
     headers: authHeaders(),
   });
-  if (!r.ok) throw new Error(`delete fence ${r.status}`);
+  if (!r.ok) throw new Error(await readErrorDetail(r, `delete fence ${r.status}`));
   return (await r.json()) as Camera;
 }
 
@@ -485,7 +521,7 @@ export async function seekPlayback(id: string, positionSeconds: number): Promise
     headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ position_seconds: positionSeconds }),
   });
-  if (!r.ok) throw new Error(`seek ${r.status}`);
+  if (!r.ok) throw new Error(await readErrorDetail(r, `seek ${r.status}`));
   return (await r.json()) as PlaybackState;
 }
 
@@ -641,12 +677,12 @@ export async function startModelDownload(modelName: string): Promise<void> {
     headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ model_name: modelName }),
   });
-  if (!r.ok) throw new Error(`Download start failed (${r.status})`);
+  if (!r.ok) throw new Error(await readErrorDetail(r, `Download start failed (${r.status})`));
 }
 
 export async function fetchDownloadProgress(modelName: string): Promise<DownloadProgress> {
   const r = await fetch(base(`/api/v1/models/download/${modelName}/progress`));
-  if (!r.ok) throw new Error(`Progress failed (${r.status})`);
+  if (!r.ok) throw new Error(await readErrorDetail(r, `Progress failed (${r.status})`));
   return await r.json();
 }
 
@@ -792,7 +828,9 @@ export function useTacticalRadar(enabled = true) {
   return useQuery({
     queryKey: ["tactical-radar"],
     queryFn: fetchTacticalRadar,
-    refetchInterval: 300,
+    refetchInterval: 500,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
     enabled,
   });
 }
@@ -808,6 +846,8 @@ export function useMilitarySitrep(enabled = true) {
     queryKey: ["military-sitrep"],
     queryFn: fetchMilitarySitrep,
     refetchInterval: 5000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
     enabled,
   });
 }
@@ -823,6 +863,8 @@ export function useTargetDossiers(enabled = true) {
     queryKey: ["target-dossiers"],
     queryFn: fetchTargetDossiers,
     refetchInterval: 1000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
     enabled,
   });
 }
@@ -850,7 +892,7 @@ export async function updateSystemSettings(
     headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(data),
   });
-  if (!r.ok) throw new Error(`update settings ${r.status}`);
+  if (!r.ok) throw new Error(await readErrorDetail(r, `update settings ${r.status}`));
   return await r.json();
 }
 

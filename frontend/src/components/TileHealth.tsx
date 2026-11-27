@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { fetchCameraHealth } from "../lib/api";
 
@@ -7,7 +8,7 @@ function fmtTelemetry(v: number | null | undefined): string {
   return v === null || v === undefined ? UNKNOWN : String(v);
 }
 
-export function TileHealth({ id }: { id: string }) {
+export const TileHealth = memo(function TileHealth({ id }: { id: string }) {
   const { data } = useQuery({
     queryKey: ["camera-health", id],
     queryFn: () => fetchCameraHealth(id),
@@ -17,13 +18,18 @@ export function TileHealth({ id }: { id: string }) {
     retry: 1,
   });
 
-  if (!data) return <span className="text-[11px] text-white/60">health…</span>;
+  if (!data) {
+    return (
+      <span className="hud-badge font-mono text-[11px] text-[#c4cdc9]">
+        health…
+      </span>
+    );
+  }
 
-  // Backend nests telemetry inside samples[]; read latest sample first, fall back to top-level.
-  // Missing/null fields render as "--" (unknown) — never fabricate defaults.
-  const latest = Array.isArray(data.samples) && data.samples.length > 0
-    ? data.samples[data.samples.length - 1]
-    : null;
+  const latest =
+    Array.isArray(data.samples) && data.samples.length > 0
+      ? data.samples[data.samples.length - 1]
+      : null;
   const age = latest?.last_frame_age_ms ?? data.last_frame_age_ms ?? data.last_frame_age ?? null;
   const fps = latest?.analysis_fps ?? data.analysis_fps ?? data.fps ?? null;
   const inference = latest?.inference_ms ?? data.inference_ms ?? null;
@@ -32,8 +38,13 @@ export function TileHealth({ id }: { id: string }) {
   const stale = age !== null && age > 2000;
 
   return (
-    <span className={`text-[11px] ${stale ? "text-amber-300" : "text-white/70"}`} title={drops !== null ? `queue drops: ${drops}` : undefined}>
-      Last {fmtTelemetry(age)}ms • {fps !== null ? `${fps} FPS` : UNKNOWN} • {inference !== null ? `${inference}ms` : UNKNOWN} • drops {fmtTelemetry(drops)}{ocrTimeouts !== null ? ` • ocr timeouts ${ocrTimeouts}` : ""}
+    <span
+      className={`hud-badge font-mono text-[11px] ${stale ? "text-[#f2a74b]" : "text-[#dae1de]"}`}
+      title={drops !== null ? `queue drops: ${drops}` : undefined}
+    >
+      Last {fmtTelemetry(age)}ms • {fps !== null ? `${fps} FPS` : UNKNOWN} •{" "}
+      {inference !== null ? `${inference}ms` : UNKNOWN} • drops {fmtTelemetry(drops)}
+      {ocrTimeouts !== null ? ` • ocr timeouts ${ocrTimeouts}` : ""}
     </span>
   );
-}
+});

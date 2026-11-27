@@ -162,7 +162,12 @@ class FaceQualityAssessment:
     ) -> FaceQuality:
         """Assess facial quality including landmark geometry, blur, and illumination."""
         if crop.size > 0:
-            gray_crop = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+            if crop.ndim == 3 and crop.shape[2] == 4:
+                gray_crop = cv2.cvtColor(crop, cv2.COLOR_BGRA2GRAY)
+            elif crop.ndim == 3 and crop.shape[2] == 3:
+                gray_crop = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+            else:
+                gray_crop = crop
             blur = float(cv2.Laplacian(gray_crop, cv2.CV_64F).var())
             illumination = float(np.mean(gray_crop))
         else:
@@ -239,6 +244,7 @@ class FaceDetector:
         self.conf_threshold = conf_threshold
         self._detector: cv2.FaceDetectorYN | None = None
         self._lock = threading.Lock()
+        self._last_input_size: tuple[int, int] | None = None
 
         p = pathlib.Path(model_path)
         if p.exists() and hasattr(cv2, "FaceDetectorYN"):
@@ -246,7 +252,11 @@ class FaceDetector:
                 cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)  # pyright: ignore[reportAttributeAccessIssue] # cv2.utils.logging exists at runtime; missing from pyright stubs
             try:
                 backend = cv2.dnn.DNN_BACKEND_OPENCV
-                target = cv2.dnn.DNN_TARGET_OPENCL if cv2.ocl.haveOpenCL() else cv2.dnn.DNN_TARGET_CPU
+                use_opencl = (
+                    os.getenv("IBVAP_YUNET_OPENCL", "").strip().lower() in ("1", "true", "yes", "on")
+                    and cv2.ocl.haveOpenCL()
+                )
+                target = cv2.dnn.DNN_TARGET_OPENCL if use_opencl else cv2.dnn.DNN_TARGET_CPU
                 self._detector = cv2.FaceDetectorYN.create(
                     str(p),
                     "",
@@ -287,7 +297,9 @@ class FaceDetector:
 
         try:
             with self._safe_lock:
-                self._detector.setInputSize((w, h))
+                if getattr(self, "_last_input_size", None) != (w, h):
+                    self._detector.setInputSize((w, h))
+                    self._last_input_size = (w, h)
                 _, faces = self._detector.detect(frame)
         except Exception:
             return []
@@ -300,6 +312,8 @@ class FaceDetector:
         for face in faces:
             x, y, fw, fh = float(face[0]), float(face[1]), float(face[2]), float(face[3])
             conf = float(face[14])
+            if not all(math.isfinite(val) for val in (x, y, fw, fh, conf)):
+                continue
 
             # Normalized bounding box [0, 1] clamped
             x1 = min(max(x / w, 0.0), 1.0)
@@ -312,6 +326,8 @@ class FaceDetector:
 
             # 5 facial landmarks: right eye, left eye, nose tip, right mouth corner, left mouth corner
             landmarks: list[tuple[float, float]] = [(float(face[4 + 2 * j]), float(face[5 + 2 * j])) for j in range(5)]
+            if not all(math.isfinite(lx) and math.isfinite(ly) for lx, ly in landmarks):
+                continue
 
             # Quality metrics: crop ROI
             px1 = max(0, int(round(x)))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import threading
 import time
 import uuid
 from typing import Any
@@ -34,15 +35,17 @@ MAX_PHOTO_DIM = 1920
 
 _detector: FaceDetector | None = None
 _recognizer: FaceRecognizer | None = None
+_FACE_MODELS_LOCK = threading.Lock()
 
 
 def _get_face_models() -> tuple[FaceDetector, FaceRecognizer]:
     global _detector, _recognizer
-    if _detector is None:
-        _detector = FaceDetector()
-    if _recognizer is None:
-        _recognizer = FaceRecognizer()
-    return _detector, _recognizer
+    with _FACE_MODELS_LOCK:
+        if _detector is None:
+            _detector = FaceDetector()
+        if _recognizer is None:
+            _recognizer = FaceRecognizer()
+        return _detector, _recognizer
 
 
 class WatchlistSummaryItem(BaseModel):
@@ -185,7 +188,7 @@ async def enroll_suspect(
         logger.warning("invalid_threat_level_fallback", threat_level=threat_level)
         level = ThreatLevel.HIGH
 
-    detector, recognizer = _get_face_models()
+    detector, recognizer = await asyncio.to_thread(_get_face_models)
     gallery: list[np.ndarray] = []
     thumbnail_b64 = ""
     rejection_reasons: list[str] = []
@@ -274,7 +277,7 @@ async def enroll_suspect(
         gallery=gallery,
         thumbnail_b64=thumbnail_b64,
     )
-    get_watchlist_store().add_entry(entry)
+    await asyncio.to_thread(get_watchlist_store().add_entry, entry)
 
     response.headers["Location"] = f"/api/v1/watchlist/{suspect_id}"
     return {

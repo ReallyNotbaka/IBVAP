@@ -70,6 +70,7 @@ _HEALTH: dict[str, list[dict[str, Any]]] = {}
 _WORKERS: dict[str, tuple[threading.Event, threading.Thread]] = {}
 _WORKERS_LOCK = threading.Lock()
 _STOPPING_WORKERS: dict[str, list[threading.Thread]] = {}
+_WORKER_CONTROL_LOCKS: dict[str, threading.RLock] = {}
 _FRAMES: dict[str, bytes] = {}
 _FRAME_VERSIONS: dict[str, int] = {}
 _FRAME_CONDITIONS: dict[str, threading.Condition] = {}
@@ -242,7 +243,8 @@ def _notify_stream_subscribers(camera_id: str) -> None:
             dead.append((loop, event))
             continue
         try:
-            loop.call_soon_threadsafe(event.set)
+            if not event.is_set():
+                loop.call_soon_threadsafe(event.set)
         except RuntimeError:
             dead.append((loop, event))
     if dead:
@@ -276,7 +278,9 @@ def _connect_endpoint(cam: dict[str, Any]) -> str:
 
 
 def _camera_worker(camera_id: str, stop: threading.Event) -> None:
-    cam = _CAMERAS[camera_id]
+    cam = _CAMERAS.get(camera_id)
+    if cam is None:
+        return
     endpoint = str(cam["endpoint"])
     is_file_source = False
     try:
@@ -297,7 +301,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
         enable_face=True,
         face_stride=2,
         sample_stride=1,
-        max_face_size=960,
+        max_face_size=640,
         skip_face_without_person=True,
     )
     saved_fence = cam.get("fence")
@@ -344,8 +348,53 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
     # consumed them. Exposed as queue_drops in health samples (TileHealth).
     analysis_overwrites = 0
     ocr_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"anpr-{camera_id[:8]}")
+    preview_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"jpeg-{camera_id[:8]}")
+    preview_future: Future[None] | None = None
     pending_ocr: list[Future[tuple[list[dict[str, Any]], dict[str, Any] | None]]] = []
     track_plates: dict[int, str] = {}
+    last_health_push = 0.0
+
+    def _encode_and_publish(img: np.ndarray, quality: int) -> None:
+        if stop.is_set() or camera_id not in _CAMERAS:
+            return
+        ih, iw = img.shape[:2]
+        preview = (
+            cv2.resize(img, (1280, int(ih * 1280 / iw)), interpolation=cv2.INTER_LINEAR)
+            if iw > 1280
+            else img
+        )
+        ok, encoded = cv2.imencode(".jpg", preview, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+        if ok and not stop.is_set() and camera_id in _CAMERAS:
+            frame_bytes = encoded.tobytes()
+            with condition:
+                _FRAMES[camera_id] = frame_bytes
+                _FRAME_VERSIONS[camera_id] = _FRAME_VERSIONS.get(camera_id, 0) + 1
+                condition.notify_all()
+            _notify_stream_subscribers(camera_id)
+
+    def _schedule_preview(img: np.ndarray, quality: int) -> None:
+        nonlocal preview_future
+        if camera_id not in _FRAMES:
+            _encode_and_publish(img, quality)
+            return
+        if _STREAM_CLIENT_COUNT.get(camera_id, 0) > 0:
+            if preview_future is None or preview_future.done():
+                preview_future = preview_executor.submit(_encode_and_publish, img, quality)
+            return
+        with condition:
+            _FRAME_VERSIONS[camera_id] = _FRAME_VERSIONS.get(camera_id, 0) + 1
+            condition.notify_all()
+        _notify_stream_subscribers(camera_id)
+
+    def _record_health_sample(sample: dict[str, Any], now_mono: float) -> None:
+        nonlocal last_health_push
+        if (now_mono - last_health_push) < 0.20 and camera_id in _HEALTH:
+            return
+        last_health_push = now_mono
+        if not stop.is_set() and camera_id in _CAMERAS:
+            samples = _HEALTH.setdefault(camera_id, [])
+            samples.append(sample)
+            del samples[:-10]
 
     def recognize_vehicle(
         crop: np.ndarray,
@@ -478,34 +527,42 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
 
                 h_c, w_c = current.shape[:2]
                 anpr_frame_number += 1
-                run_ocr = anpr_frame_number % 4 == 1
+                run_ocr = anpr_frame_number % 3 == 1
                 plate_detections: list[dict[str, Any]] = []
-                if pipeline.last_detections:
+                if run_ocr and pipeline.last_detections:
                     vehicle_detections = [
                         detection
                         for detection in pipeline.last_detections
                         if detection["class_name"] in {"car", "truck", "bus", "motorcycle"}
                     ]
-                    ocr_detection_ids = {
-                        id(detection)
-                        for detection in sorted(
-                            vehicle_detections,
-                            key=lambda item: (item["bbox_norm"][2] - item["bbox_norm"][0])
-                            * (item["bbox_norm"][3] - item["bbox_norm"][1]),
-                            reverse=True,
-                        )[:3]
-                    }
-                    for detection in pipeline.last_detections:
-                        if detection["class_name"] not in {"car", "truck", "bus", "motorcycle"}:
-                            continue
-                        x1, y1, x2, y2 = detection["bbox_norm"]
-                        crop = current[int(y1 * h_c) : int(y2 * h_c), int(x1 * w_c) : int(x2 * w_c)]
-                        if crop.size == 0 or crop.shape[0] < 20 or crop.shape[1] < 35:
-                            continue
-                        vehicle_plate_detections: list[dict[str, Any]] = []
-                        vehicle_id = _match_vehicle_track((x1, y1, x2, y2), pipeline.last_tracks)
-                        crop_plate_boxes: list[tuple[float, float, float, float]] = []
-                        if run_ocr and id(detection) in ocr_detection_ids:
+                    if vehicle_detections:
+                        matched_ids = {
+                            id(detection): _match_vehicle_track(detection["bbox_norm"], pipeline.last_tracks)
+                            for detection in vehicle_detections
+                        }
+                        ocr_detection_ids = {
+                            id(detection)
+                            for detection in sorted(
+                                vehicle_detections,
+                                key=lambda item: (
+                                    0 if matched_ids[id(item)] in track_plates else 1,
+                                    (item["bbox_norm"][2] - item["bbox_norm"][0])
+                                    * (item["bbox_norm"][3] - item["bbox_norm"][1]),
+                                ),
+                                reverse=True,
+                            )[:3]
+                        }
+                        track_hits = {track.track_id: track.hits for track in pipeline.last_tracks}
+                        now_mono_ocr = time.monotonic()
+                        for detection in vehicle_detections:
+                            if id(detection) not in ocr_detection_ids:
+                                continue
+                            x1, y1, x2, y2 = detection["bbox_norm"]
+                            crop = current[int(y1 * h_c) : int(y2 * h_c), int(x1 * w_c) : int(x2 * w_c)]
+                            if crop.size == 0 or crop.shape[0] < 20 or crop.shape[1] < 35:
+                                continue
+                            vehicle_plate_detections: list[dict[str, Any]] = []
+                            vehicle_id = matched_ids[id(detection)]
                             crop_plate_boxes = anpr.detector.detect(crop)
                             # Task 3: no blind full-vehicle fallback. OCRing bumper/
                             # grille texture hallucinates plates; empty boxes means
@@ -525,42 +582,39 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                                         "text": track_plates.get(vehicle_id),
                                     }
                                 )
-                        if vehicle_id != 0:
-                            throttle_key: int | tuple[int, float, float] = vehicle_id
-                        else:
-                            throttle_key = (0, round((x1 + x2) / 2, 2), round((y1 + y2) / 2, 2))
-                        ocr_due = time.monotonic() - ocr_last_submitted.get(throttle_key, 0.0) >= 0.6
-                        track_ready = any(
-                            track.track_id == vehicle_id and track.hits >= 3 for track in pipeline.last_tracks
-                        )
-                        if (
-                            run_ocr
-                            and track_ready
-                            and ocr_due
-                            and id(detection) in ocr_detection_ids
-                            and len(pending_ocr) < 3
-                            and crop_plate_boxes
-                        ):
-                            ocr_last_submitted[throttle_key] = time.monotonic()
-                            ocr_future = ocr_executor.submit(
-                                recognize_vehicle,
-                                crop.copy(),
-                                copy.deepcopy(vehicle_plate_detections),
-                                vehicle_id,
-                                x1,
-                                y1,
-                                x2,
-                                y2,
-                                detection["class_name"],
-                                list(crop_plate_boxes),
-                            )
-                            # Per-future submit stamp for the age-based reaper in
-                            # _drain_ocr_futures (attribute dies with the future;
-                            # missing stamp defaults to age 0 = never reap).
-                            ocr_future._ocr_submitted_mono = time.monotonic()  # type: ignore[attr-defined]
-                            pending_ocr.append(ocr_future)
-                        if vehicle_plate_detections:
-                            plate_detections.extend([d for d in vehicle_plate_detections if d.get("text")])
+                            if vehicle_id != 0:
+                                throttle_key: int | tuple[int, float, float] = vehicle_id
+                            else:
+                                throttle_key = (0, round((x1 + x2) / 2, 2), round((y1 + y2) / 2, 2))
+                            cooldown_s = 1.8 if (vehicle_id != 0 and vehicle_id in track_plates) else 0.45
+                            ocr_due = now_mono_ocr - ocr_last_submitted.get(throttle_key, 0.0) >= cooldown_s
+                            track_ready = track_hits.get(vehicle_id, 0) >= 2
+                            if (
+                                track_ready
+                                and ocr_due
+                                and len(pending_ocr) < 3
+                                and crop_plate_boxes
+                            ):
+                                ocr_last_submitted[throttle_key] = now_mono_ocr
+                                ocr_future = ocr_executor.submit(
+                                    recognize_vehicle,
+                                    crop.copy(),
+                                    copy.deepcopy(vehicle_plate_detections),
+                                    vehicle_id,
+                                    x1,
+                                    y1,
+                                    x2,
+                                    y2,
+                                    detection["class_name"],
+                                    list(crop_plate_boxes),
+                                )
+                                # Per-future submit stamp for the age-based reaper in
+                                # _drain_ocr_futures (attribute dies with the future;
+                                # missing stamp defaults to age 0 = never reap).
+                                ocr_future._ocr_submitted_mono = now_mono_ocr  # type: ignore[attr-defined]
+                                pending_ocr.append(ocr_future)
+                            if vehicle_plate_detections:
+                                plate_detections.extend([d for d in vehicle_plate_detections if d.get("text")])
 
                 vehicle_boxes = [
                     d["bbox_norm"]
@@ -777,22 +831,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                                 continue
 
                             image = frame.to_ndarray(format="bgr24")
-                            h, w = image.shape[:2]
-                            if _STREAM_CLIENT_COUNT.get(camera_id, 0) > 0:
-                                preview = (
-                                    cv2.resize(image, (1280, int(h * 1280 / w)), interpolation=cv2.INTER_LINEAR)
-                                    if w > 1280
-                                    else image
-                                )
-                                ok, encoded = cv2.imencode(".jpg", preview, [int(cv2.IMWRITE_JPEG_QUALITY), 65])
-                                if ok:
-                                    frame_bytes = encoded.tobytes()
-                                    with condition:
-                                        _FRAMES[camera_id] = frame_bytes
-                            with condition:
-                                _FRAME_VERSIONS[camera_id] = _FRAME_VERSIONS.get(camera_id, 0) + 1
-                                condition.notify_all()
-                            _notify_stream_subscribers(camera_id)
+                            _schedule_preview(image, 65)
 
                             with analysis_lock:
                                 if analysis_frame is not None:
@@ -805,9 +844,10 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                             with _PLAYBACK_LOCK:
                                 playback["position_seconds"] = max(0.0, float(frame.time or 0.0))
 
-                            samples = _HEALTH.setdefault(camera_id, [])
-                            samples.append(
+                            now = time.perf_counter()
+                            _record_health_sample(
                                 {
+                                    "_ts": time.time(),
                                     "last_frame_age_ms": 0,
                                     "source_fps": round(fps, 1),
                                     "analysis_fps": round(last_analysis_fps or fps, 1),
@@ -819,12 +859,11 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                                     "stream_epoch": cam["stream_epoch"],
                                     "faces_analyzed": pipeline.faces_analyzed,
                                     "frames_skipped": pipeline.frames_skipped,
-                                }
+                                },
+                                now,
                             )
-                            del samples[:-10]
 
                             next_frame_time += frame_interval
-                            now = time.perf_counter()
                             sleep_time = next_frame_time - now
                             if sleep_time > 0:
                                 time.sleep(sleep_time)
@@ -856,7 +895,13 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                         break
 
             except Exception as exc:
-                if stop.is_set():
+                sm = _STATE_MACHINES.get(camera_id)
+                if (
+                    stop.is_set()
+                    or (sm and sm.is_disabled())
+                    or cam.get("desired_state") == "DISABLED"
+                    or camera_id not in _CAMERAS
+                ):
                     break
                 decode_errors += 1
                 cam["observed_state"] = "RECONNECTING"
@@ -880,6 +925,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
         if analysis_thread.is_alive():
             analysis_thread.join(timeout=1.0)
         ocr_executor.shutdown(wait=False, cancel_futures=True)
+        preview_executor.shutdown(wait=False, cancel_futures=True)
         _release_pipeline(camera_id, pipeline)
         return
 
@@ -947,55 +993,56 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                 if stop.is_set():
                     break
 
-                packet_bytes = bytes(packet)
-                soi_idx = packet_bytes.find(b"\xff\xd8")
-                eoi_idx = packet_bytes.rfind(b"\xff\xd9")
                 is_valid_jpeg = False
 
-                if soi_idx != -1 and eoi_idx > soi_idx:
-                    clean_jpeg = packet_bytes[soi_idx : eoi_idx + 2]
-                    if len(clean_jpeg) > 100:
-                        is_valid_jpeg = True
-                        with condition:
-                            _FRAMES[camera_id] = clean_jpeg
-                            _FRAME_VERSIONS[camera_id] = _FRAME_VERSIONS.get(camera_id, 0) + 1
-                            condition.notify_all()
-                        if _STREAM_CLIENT_COUNT.get(camera_id, 0) > 0:
-                            _notify_stream_subscribers(camera_id)
+                if is_mjpeg_stream:
+                    packet_bytes = bytes(packet)
+                    soi_idx = packet_bytes.find(b"\xff\xd8")
+                    eoi_idx = packet_bytes.rfind(b"\xff\xd9")
+                    if soi_idx != -1 and eoi_idx > soi_idx:
+                        clean_jpeg = packet_bytes[soi_idx : eoi_idx + 2]
+                        if len(clean_jpeg) > 100:
+                            is_valid_jpeg = True
+                            if not stop.is_set() and camera_id in _CAMERAS:
+                                with condition:
+                                    _FRAMES[camera_id] = clean_jpeg
+                                    _FRAME_VERSIONS[camera_id] = _FRAME_VERSIONS.get(camera_id, 0) + 1
+                                    condition.notify_all()
+                                if _STREAM_CLIENT_COUNT.get(camera_id, 0) > 0:
+                                    _notify_stream_subscribers(camera_id)
 
-                # Fast-path for MJPEG: each packet is an independent JPEG keyframe.
-                # If the analysis thread is still busy with the previous frame, skip
-                # redundant CPU decode + YUV->BGR24 conversion so the socket stays drained
-                # and the browser MJPEG feed runs at full native 30-60 FPS with zero lag.
-                if is_valid_jpeg and frame_number > 0:
-                    with analysis_lock:
-                        analysis_busy = analysis_frame is not None
-                    if analysis_busy:
-                        analysis_overwrites += 1
-                        frame_number += 1
-                        fps_window_count += 1
-                        now_perf = time.perf_counter()
-                        if now_perf - fps_window_start >= 1.0:
-                            measured_source_fps = round(fps_window_count / (now_perf - fps_window_start), 1)
-                            fps_window_count = 0
-                            fps_window_start = now_perf
-                        samples = _HEALTH.setdefault(camera_id, [])
-                        samples.append(
-                            {
-                                "_ts": time.time(),
-                                "last_frame_age_ms": 0,
-                                "source_fps": measured_source_fps,
-                                "analysis_fps": round(last_analysis_fps or measured_source_fps, 1),
-                                "inference_ms": round(last_inference_ms, 1),
-                                "queue_drops": analysis_overwrites,
-                                "ocr_timeouts": ocr_timeouts,
-                                "decode_errors": decode_errors,
-                                "reconnect_count": reconnect_count,
-                                "stream_epoch": cam["stream_epoch"],
-                            }
-                        )
-                        del samples[:-10]
-                        continue
+                    # Fast-path for MJPEG: each packet is an independent JPEG keyframe.
+                    # If the analysis thread is still busy with the previous frame, skip
+                    # redundant CPU decode + YUV->BGR24 conversion so the socket stays drained
+                    # and the browser MJPEG feed runs at full native 30-60 FPS with zero lag.
+                    if is_valid_jpeg and frame_number > 0:
+                        with analysis_lock:
+                            analysis_busy = analysis_frame is not None
+                        if analysis_busy:
+                            analysis_overwrites += 1
+                            frame_number += 1
+                            fps_window_count += 1
+                            now_perf = time.perf_counter()
+                            if now_perf - fps_window_start >= 1.0:
+                                measured_source_fps = round(fps_window_count / (now_perf - fps_window_start), 1)
+                                fps_window_count = 0
+                                fps_window_start = now_perf
+                            _record_health_sample(
+                                {
+                                    "_ts": time.time(),
+                                    "last_frame_age_ms": 0,
+                                    "source_fps": measured_source_fps,
+                                    "analysis_fps": round(last_analysis_fps or measured_source_fps, 1),
+                                    "inference_ms": round(last_inference_ms, 1),
+                                    "queue_drops": analysis_overwrites,
+                                    "ocr_timeouts": ocr_timeouts,
+                                    "decode_errors": decode_errors,
+                                    "reconnect_count": reconnect_count,
+                                    "stream_epoch": cam["stream_epoch"],
+                                },
+                                now_perf,
+                            )
+                            continue
 
                 try:
                     frames = packet.decode()
@@ -1010,24 +1057,9 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                     if stop.is_set():
                         break
                     image = frame.to_ndarray(format="bgr24")
-                    h, w = image.shape[:2]
 
                     if not is_valid_jpeg:
-                        if _STREAM_CLIENT_COUNT.get(camera_id, 0) > 0 or camera_id not in _FRAMES:
-                            preview = (
-                                cv2.resize(image, (1280, int(h * 1280 / w)), interpolation=cv2.INTER_LINEAR)
-                                if w > 1280
-                                else image
-                            )
-                            ok, encoded = cv2.imencode(".jpg", preview, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
-                            if ok:
-                                frame_bytes = encoded.tobytes()
-                                with condition:
-                                    _FRAMES[camera_id] = frame_bytes
-                        with condition:
-                            _FRAME_VERSIONS[camera_id] = _FRAME_VERSIONS.get(camera_id, 0) + 1
-                            condition.notify_all()
-                        _notify_stream_subscribers(camera_id)
+                        _schedule_preview(image, 70)
 
                     with analysis_lock:
                         if analysis_frame is not None:
@@ -1042,8 +1074,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                         fps_window_count = 0
                         fps_window_start = now_perf
 
-                    samples = _HEALTH.setdefault(camera_id, [])
-                    samples.append(
+                    _record_health_sample(
                         {
                             "_ts": time.time(),
                             "last_frame_age_ms": 0,
@@ -1055,9 +1086,9 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                             "decode_errors": decode_errors,
                             "reconnect_count": reconnect_count,
                             "stream_epoch": cam["stream_epoch"],
-                        }
+                        },
+                        now_perf,
                     )
-                    del samples[:-10]
         except SSRFError as e:
             logger.error("stream_worker_ssrf_blocked", camera_id=camera_id, error=str(e))
             sm = _STATE_MACHINES.get(camera_id)
@@ -1069,7 +1100,13 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
             cam["observed_state"] = "FAILED"
             break
         except Exception:
-            if stop.is_set():
+            sm = _STATE_MACHINES.get(camera_id)
+            if (
+                stop.is_set()
+                or (sm and sm.is_disabled())
+                or cam.get("desired_state") == "DISABLED"
+                or camera_id not in _CAMERAS
+            ):
                 break
             reconnect_count += 1
             ocr_last_submitted.clear()
@@ -1085,6 +1122,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
     if analysis_thread.is_alive():
         analysis_thread.join(timeout=1.0)
     ocr_executor.shutdown(wait=False, cancel_futures=True)
+    preview_executor.shutdown(wait=False, cancel_futures=True)
     _release_pipeline(camera_id, pipeline)
 
 
@@ -1094,50 +1132,75 @@ def _release_pipeline(camera_id: str, pipeline: object) -> None:
 
 
 def _stop_worker(camera_id: str, timeout: float = 3.5) -> bool:
-    with _WORKERS_LOCK:
-        old = _WORKERS.pop(camera_id, None)
-    if old is None:
-        return True
-    old[0].set()
-    old[1].join(timeout=timeout)
-    alive = old[1].is_alive()
-    if alive:
+    with _get_worker_control_lock(camera_id):
         with _WORKERS_LOCK:
-            _STOPPING_WORKERS.setdefault(camera_id, []).append(old[1])
-    return not alive
+            old = _WORKERS.pop(camera_id, None)
+        if old is None:
+            return True
+        old[0].set()
+        old[1].join(timeout=timeout)
+        alive = old[1].is_alive()
+        if alive:
+            with _WORKERS_LOCK:
+                _STOPPING_WORKERS.setdefault(camera_id, []).append(old[1])
+        return not alive
 
 
 def _start_camera_worker(camera_id: str) -> None:
+    with _get_worker_control_lock(camera_id):
+        with _WORKERS_LOCK:
+            old = _WORKERS.get(camera_id)
+            if old is not None and old[1].is_alive():
+                return
+            stopping = list(_STOPPING_WORKERS.get(camera_id, []))
+
+        # Coordinate with previous stopping threads OUTSIDE the global _WORKERS_LOCK
+        # to avoid blocking worker starts/stops for all other cameras
+        if stopping:
+            for t in stopping:
+                if t.is_alive():
+                    t.join(timeout=3.5)
+
+        with _WORKERS_LOCK:
+            old = _WORKERS.get(camera_id)
+            if old is not None and old[1].is_alive():
+                return
+            alive_stopping = [t for t in _STOPPING_WORKERS.get(camera_id, []) if t.is_alive()]
+            if alive_stopping:
+                _STOPPING_WORKERS[camera_id] = alive_stopping
+                logger.warning("refusing_double_spawn_stopping_thread_still_alive", camera_id=camera_id)
+                return
+            _STOPPING_WORKERS.pop(camera_id, None)
+
+            stop = threading.Event()
+            worker = threading.Thread(
+                target=_camera_worker, args=(camera_id, stop), daemon=True, name=f"camera-{camera_id[:8]}"
+            )
+            _WORKERS[camera_id] = (stop, worker)
+            worker.start()
+
+
+def _get_worker_control_lock(camera_id: str) -> threading.RLock:
     with _WORKERS_LOCK:
-        old = _WORKERS.get(camera_id)
-        if old is not None and old[1].is_alive():
-            return
-        stopping = list(_STOPPING_WORKERS.get(camera_id, []))
+        lock = _WORKER_CONTROL_LOCKS.get(camera_id)
+        if lock is None:
+            lock = threading.RLock()
+            _WORKER_CONTROL_LOCKS[camera_id] = lock
+        return lock
 
-    # Coordinate with previous stopping threads OUTSIDE the global _WORKERS_LOCK
-    # to avoid blocking worker starts/stops for all other cameras
-    if stopping:
-        for t in stopping:
-            if t.is_alive():
-                t.join(timeout=3.5)
 
-    with _WORKERS_LOCK:
-        old = _WORKERS.get(camera_id)
-        if old is not None and old[1].is_alive():
-            return
-        alive_stopping = [t for t in _STOPPING_WORKERS.get(camera_id, []) if t.is_alive()]
-        if alive_stopping:
-            _STOPPING_WORKERS[camera_id] = alive_stopping
-            logger.warning("refusing_double_spawn_stopping_thread_still_alive", camera_id=camera_id)
-            return
-        _STOPPING_WORKERS.pop(camera_id, None)
-
-        stop = threading.Event()
-        worker = threading.Thread(
-            target=_camera_worker, args=(camera_id, stop), daemon=True, name=f"camera-{camera_id[:8]}"
-        )
-        _WORKERS[camera_id] = (stop, worker)
-        worker.start()
+def _restart_camera_worker(camera_id: str) -> None:
+    with _get_worker_control_lock(camera_id):
+        _stop_worker(camera_id)
+        sm = _STATE_MACHINES.get(camera_id)
+        cam = _CAMERAS.get(camera_id)
+        if (
+            cam is not None
+            and not (sm and sm.is_disabled())
+            and cam.get("desired_state") != "DISABLED"
+            and not str(cam.get("endpoint", "")).startswith("synthetic://")
+        ):
+            _start_camera_worker(camera_id)
 
 
 def _is_file_camera(camera_id: str) -> bool:

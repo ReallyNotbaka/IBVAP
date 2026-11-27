@@ -3,14 +3,21 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
     <title>IBVAP — Intelligent Border Video Analytics Platform</title>
-    <meta name="description" content="IBVAP command console" />
+    <meta name="description" content="Multi-camera perimeter surveillance, spatial tripwires, planar radar, and edge video analytics console." />
     <script>
-      (function() {
+      (function () {
         try {
-          var saved = localStorage.getItem('ibvap-theme');
-          if (saved === 'dark' || (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
-            document.documentElement.classList.add('dark');
+          var saved = localStorage.getItem("ibvap-theme");
+          var prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+          var isDark = saved ? saved === "dark" : prefersDark;
+          if (isDark) {
+            document.documentElement.classList.add("dark");
+            document.documentElement.dataset.theme = "dark";
+          } else {
+            document.documentElement.classList.remove("dark");
+            document.documentElement.dataset.theme = "light";
           }
         } catch (e) {}
       })();
