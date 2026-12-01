@@ -38,7 +38,7 @@ Offline: `uv sync --frozen` uses committed `uv.lock`; frontend `npm ci --legacy-
 
 ## Verified Resilience & Soak Chaos Metrics
 
-Automated chaos and soak testing harness implemented in [`tests/test_chaos_soak.py`](file:///C:/Users/ReallyNotBaka/Videos/product/tests/test_chaos_soak.py) verifies system robustness under extreme failure modes:
+Automated chaos and soak testing harness implemented in [`tests/test_chaos_soak.py`](../tests/test_chaos_soak.py) verifies system robustness under extreme failure modes:
 
 | Test Dimension | Chaos Scenario | Verified Resilience Behavior | Metric / Limit |
 |---|---|---|---|

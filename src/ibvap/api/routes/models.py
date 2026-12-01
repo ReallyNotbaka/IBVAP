@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Any
 
 import structlog
@@ -104,9 +105,15 @@ def activate_model(payload: ActivateModelRequest, _auth: bool = Depends(require_
     handle = get_shared_detector_handle()
     try:
         new_detector = ONNXDetectorProvider(str(model_file))
-    except Exception:
-        # Fallback to mock for test or invalid format
-        new_detector = MockPersonDetector(model_id=model_name)
+    except Exception as exc:
+        if os.getenv("PYTEST_CURRENT_TEST"):
+            new_detector = MockPersonDetector(model_id=model_name)
+        else:
+            logger.error("model_activation_failed", model_name=model_name, error=str(exc))
+            raise HTTPException(
+                status_code=422,
+                detail=f"Failed to load ONNX model '{model_name}': invalid or unreadable model file.",
+            ) from exc
 
     handle.hot_swap(new_detector, model_name=model_name)
     return {

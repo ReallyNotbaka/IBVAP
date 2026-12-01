@@ -48,6 +48,7 @@ async def get_events(
     tab: str | None = Query(None, description="Category tab: all, watchlist, intrusions, exits, system"),
     camera_id: str | None = Query(None),
     event_type: str | None = Query(None),
+    exclude_types: str | None = Query(None, description="Comma-separated event types to exclude"),
 ) -> dict[str, Any]:
     tab_clean = tab.lower().strip() if tab else None
     if tab_clean and tab_clean not in _VALID_TABS:
@@ -58,6 +59,7 @@ async def get_events(
     raw = list_events()
     # Hoist filter keys out of the loop (avoids per-event lower()/strip()).
     event_type_lower = event_type.lower() if event_type else None
+    excluded_types = {t.strip().lower() for t in exclude_types.split(",") if t.strip()} if exclude_types else set()
     want_watchlist = tab_clean in _WATCHLIST_TABS if tab_clean else False
     want_intrusion = tab_clean in _INTRUSION_TABS if tab_clean else False
     want_exit = tab_clean in _EXIT_TABS if tab_clean else False
@@ -68,6 +70,8 @@ async def get_events(
         if camera_id and ev.get("camera_id") != camera_id:
             continue
         etype = str(ev.get("event_type", "")).lower()
+        if excluded_types and etype in excluded_types:
+            continue
         if event_type_lower and etype != event_type_lower:
             continue
 

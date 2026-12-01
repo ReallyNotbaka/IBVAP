@@ -16,7 +16,18 @@ import { useCameras } from "./lib/api";
 import { VideoIcon } from "./components/Icons";
 import type { TargetInspectData } from "./components/CameraTile";
 
-const qc = new QueryClient();
+const qc = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: 1,
+      refetchOnWindowFocus: false,
+      staleTime: 2000,
+    },
+    mutations: {
+      retry: 0,
+    },
+  },
+});
 
 function SourceState({ error, onRetry }: { error?: boolean; onRetry?: () => void }) {
   return (

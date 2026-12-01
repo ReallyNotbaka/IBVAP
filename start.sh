@@ -6,7 +6,11 @@ echo "Starting IBVAP Platform..."
 echo "=================================================================="
 
 if command -v uv >/dev/null 2>&1; then
-    uv run --no-sync python run.py "$@"
+    if [ -d ".venv" ]; then
+        uv run --no-sync python run.py "$@"
+    else
+        uv run python run.py "$@"
+    fi
 elif command -v python3 >/dev/null 2>&1; then
     python3 run.py "$@"
 else

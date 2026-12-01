@@ -8,11 +8,20 @@ function fmtTelemetry(v: number | null | undefined): string {
   return v === null || v === undefined ? UNKNOWN : String(v);
 }
 
-export const TileHealth = memo(function TileHealth({ id }: { id: string }) {
+export const TileHealth = memo(function TileHealth({
+  id,
+  disabled = false,
+  pageVisible = true,
+}: {
+  id: string;
+  disabled?: boolean;
+  pageVisible?: boolean;
+}) {
   const { data } = useQuery({
     queryKey: ["camera-health", id],
     queryFn: () => fetchCameraHealth(id),
-    refetchInterval: 3000,
+    enabled: !disabled && pageVisible,
+    refetchInterval: !disabled && pageVisible ? 3000 : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
     retry: 1,

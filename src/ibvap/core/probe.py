@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
+import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -22,6 +23,12 @@ import cv2
 
 from ibvap.core.credentials import build_authenticated_url
 from ibvap.core.ssrf import DEFAULT_POLICY, SSRFPolicy, pin_stream_url
+
+_CRED_IN_TEXT_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+@")
+
+
+def _redact_error(exc: Exception) -> str:
+    return _CRED_IN_TEXT_RE.sub(r"\1***@", str(exc))
 
 
 def normalize_mjpeg_url(url: str) -> str:
@@ -102,6 +109,7 @@ def probe_url(
     opts: dict[str, str] = {
         "timeout": us,  # generic ffmpeg I/O timeout (microseconds)
         "stimeout": us,  # RTSP socket timeout (microseconds)
+        "rw_timeout": us,  # HTTP/TCP read-write timeout (microseconds)
         "analyzeduration": us,  # limit format analysis time
         "probesize": "500000",  # 500KB probe buffer (enough for MJPEG headers)
     }
@@ -141,7 +149,7 @@ def probe_url(
             ):
                 time.sleep(0.4)
                 continue
-            raise ProbeError(f"Failed to open: {e}", code="open_failed") from e
+            raise ProbeError(f"Failed to open: {_redact_error(e)}", code="open_failed") from e
 
     if container is None:
         raise ProbeError("Failed to open container", code="open_failed")

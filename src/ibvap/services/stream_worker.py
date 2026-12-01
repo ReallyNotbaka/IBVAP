@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import wait as wait_futures
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -332,6 +333,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
     analysis_frame: np.ndarray | None = None
     analysis_lock = threading.Lock()
     analysis_ready = threading.Event()
+    analysis_reset = threading.Event()
     analysis_fps_counter = 0
     last_analysis_fps = 0.0
     last_analysis_fps_calc = time.perf_counter()
@@ -353,6 +355,20 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
     pending_ocr: list[Future[tuple[list[dict[str, Any]], dict[str, Any] | None]]] = []
     track_plates: dict[int, str] = {}
     last_health_push = 0.0
+
+    def _shutdown_worker_threads() -> None:
+        analysis_ready.set()
+        if analysis_thread.is_alive():
+            analysis_thread.join(timeout=2.5)
+        if preview_future is not None and not preview_future.done():
+            with contextlib.suppress(Exception):
+                wait_futures([preview_future], timeout=1.5)
+        if pending_ocr:
+            with contextlib.suppress(Exception):
+                wait_futures(list(pending_ocr), timeout=1.5)
+        ocr_executor.shutdown(wait=False, cancel_futures=True)
+        preview_executor.shutdown(wait=False, cancel_futures=True)
+        _release_pipeline(camera_id, pipeline)
 
     def _encode_and_publish(img: np.ndarray, quality: int) -> None:
         if stop.is_set() or camera_id not in _CAMERAS:
@@ -458,6 +474,19 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                 continue
 
             try:
+                if analysis_reset.is_set():
+                    analysis_reset.clear()
+                    pipeline.reset_epoch(pipeline.stream_epoch)
+                    track_plates.clear()
+                    ocr_last_submitted.clear()
+                    for future in pending_ocr:
+                        with contextlib.suppress(Exception):
+                            future.cancel()
+                    pending_ocr.clear()
+                    plate_cache["detections"] = []
+                    plate_cache["plates"] = []
+                    plate_cache["at_mono"] = 0.0
+
                 # Task 3 fix R1: epoch poll FIRST — a bumped first new-epoch
                 # frame must not run OCR-drain/process_frame/submit with stale
                 # latches, else old-epoch votes apply then get discarded.
@@ -499,6 +528,13 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
 
                                 match = wl_store.match_plate(plate_str)
                                 if match is not None:
+                                    existing_ident = v_track.identity if v_track is not None else None
+                                    already_locked = (
+                                        v_track is not None
+                                        and getattr(v_track, "identity_locked", False)
+                                        and isinstance(existing_ident, dict)
+                                        and existing_ident.get("entry_id") == match.entry_id
+                                    )
                                     if v_track is not None:
                                         v_track.identity = {
                                             "name": match.name,
@@ -510,7 +546,8 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                                             "plate_number": plate_str,
                                         }
                                         v_track.identity_locked = True
-                                    wl_store.record_sighting(match.entry_id, time.time())
+                                    if not already_locked:
+                                        wl_store.record_sighting(match.entry_id, time.time())
                             if plate_str:
                                 unique_plates[plate_str] = plate
                     plate_cache["plates"] = list(unique_plates.values())
@@ -661,54 +698,55 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                     last_night_time = now_ts
                 night = last_night_result
 
-                _OBSERVATIONS[camera_id] = {
-                    "runtime": getattr(pipeline, "runtime", getattr(pipeline.detector, "runtime", "cpu")),
-                    "active_model": getattr(pipeline, "model_id", "yolo26n"),
-                    "aspect_ratio": round(w_c / max(1, h_c), 4),
-                    "frame_width": w_c,
-                    "frame_height": h_c,
-                    "detections": pipeline.last_detections,
-                    "tracks": [
-                        {
-                            "track_id": track.track_id,
-                            "class_name": track.class_name,
-                            "confidence": track.confidence,
-                            "bbox_norm": track.bbox_norm,
-                            "identity": getattr(track, "identity", None),
-                            "identity_locked": getattr(track, "identity_locked", False),
-                            "plate": track_plates.get(track.track_id),
-                            "intrusion": (
-                                bool(getattr(pipeline.zone, "enabled", True))
-                                and pipeline.zone.id != DEFAULT_ZONE.id
-                                and track.class_name in {"person", "car", "truck", "bus", "motorcycle"}
-                                and (
-                                    track.track_id in getattr(pipeline, "_active_line_intruders", set())
-                                    or getattr(track, "is_intrusion", False)
-                                )
-                            ),
-                        }
-                        for track in pipeline.last_tracks
-                    ],
-                    "faces": [
-                        {
-                            "bbox_norm": f["bbox_norm"],
-                            "confidence": f["confidence"],
-                            "quality_passed": f.get("quality_passed", True),
-                            "track_id": f.get("track_id", None),
-                        }
-                        for f in pipeline.last_faces
-                    ],
-                    "plates": plates_for_obs,
-                    "plate_detections": plate_detections,
-                    "night": {
-                        "is_night": night.is_night,
-                        "illumination_score": night.illumination_score,
-                        "motion_area": night.motion_area,
-                        "confidence": night.confidence,
-                        "limitation": night.limitation,
-                    },
-                    "frame_at": time.time(),
-                }
+                if not stop.is_set() and camera_id in _CAMERAS:
+                    _OBSERVATIONS[camera_id] = {
+                        "runtime": getattr(pipeline, "runtime", getattr(pipeline.detector, "runtime", "cpu")),
+                        "active_model": getattr(pipeline, "model_id", "yolo26n"),
+                        "aspect_ratio": round(w_c / max(1, h_c), 4),
+                        "frame_width": w_c,
+                        "frame_height": h_c,
+                        "detections": pipeline.last_detections,
+                        "tracks": [
+                            {
+                                "track_id": track.track_id,
+                                "class_name": track.class_name,
+                                "confidence": track.confidence,
+                                "bbox_norm": track.bbox_norm,
+                                "identity": getattr(track, "identity", None),
+                                "identity_locked": getattr(track, "identity_locked", False),
+                                "plate": track_plates.get(track.track_id),
+                                "intrusion": (
+                                    bool(getattr(pipeline.zone, "enabled", True))
+                                    and pipeline.zone.id != DEFAULT_ZONE.id
+                                    and track.class_name in {"person", "car", "truck", "bus", "motorcycle"}
+                                    and (
+                                        track.track_id in getattr(pipeline, "_active_line_intruders", set())
+                                        or getattr(track, "is_intrusion", False)
+                                    )
+                                ),
+                            }
+                            for track in pipeline.last_tracks
+                        ],
+                        "faces": [
+                            {
+                                "bbox_norm": f["bbox_norm"],
+                                "confidence": f["confidence"],
+                                "quality_passed": f.get("quality_passed", True),
+                                "track_id": f.get("track_id", None),
+                            }
+                            for f in pipeline.last_faces
+                        ],
+                        "plates": plates_for_obs,
+                        "plate_detections": plate_detections,
+                        "night": {
+                            "is_night": night.is_night,
+                            "illumination_score": night.illumination_score,
+                            "motion_area": night.motion_area,
+                            "confidence": night.confidence,
+                            "limitation": night.limitation,
+                        },
+                        "frame_at": time.time(),
+                    }
 
                 analysis_fps_counter += 1
                 now = time.perf_counter()
@@ -804,6 +842,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                             if seek_to is not None:
                                 with contextlib.suppress(Exception):
                                     container.seek(int(float(seek_to) * av.time_base), stream=stream, backward=True)
+                                analysis_reset.set()
                                 frame_iter = container.decode(stream)
                                 next_frame_time = time.perf_counter()
                                 continue
@@ -877,6 +916,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                     try:
                         container.seek(0)
                         seek_success = True
+                        analysis_reset.set()
                     except Exception:
                         seek_success = False
 
@@ -912,12 +952,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                     with contextlib.suppress(Exception):
                         container.close()
 
-        analysis_ready.set()
-        if analysis_thread.is_alive():
-            analysis_thread.join(timeout=1.0)
-        ocr_executor.shutdown(wait=False, cancel_futures=True)
-        preview_executor.shutdown(wait=False, cancel_futures=True)
-        _release_pipeline(camera_id, pipeline)
+        _shutdown_worker_threads()
         return
 
     # Live path (phones, RTSP cams)
@@ -969,7 +1004,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
         container = None
         try:
             pinned_endpoint, _ = pin_stream_url(endpoint, stream_policy, timeout=2.0)
-            conn_endpoint = _connect_endpoint({**cam, "endpoint": pinned_endpoint})
+            conn_endpoint = _connect_endpoint({**cam, "endpoint": pinned_endpoint, "_raw_endpoint": pinned_endpoint})
             container = av.open(conn_endpoint, **open_kwargs)
             stream = next((s for s in container.streams if s.type == "video"), None)
             if stream is None:
@@ -977,6 +1012,11 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
             sm = _STATE_MACHINES.get(camera_id)
             if stop.is_set() or (sm and sm.is_disabled()) or cam.get("desired_state") == "DISABLED":
                 break
+            if sm is not None and sm.state == CameraState.RECONNECTING:
+                with contextlib.suppress(ValueError):
+                    sm.transition(CameraState.CONNECTING, reason="stream_reconnected", safe_message="Connecting")
+                    sm.transition(CameraState.STREAMING, reason="stream_reconnected", safe_message="Streaming")
+                    cam["stream_epoch"] = sm.stream_epoch
             cam["observed_state"] = "STREAMING"
             reconnect_delay = 0.3
 
@@ -1101,6 +1141,16 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                 break
             reconnect_count += 1
             ocr_last_submitted.clear()
+            if sm is not None and sm.can_transition(CameraState.RECONNECTING):
+                with contextlib.suppress(ValueError):
+                    sm.transition(
+                        CameraState.RECONNECTING,
+                        reason="stream_dropped",
+                        safe_message="Stream dropped; reconnecting",
+                    )
+                    cam["stream_epoch"] = sm.stream_epoch
+            elif sm is None:
+                cam["stream_epoch"] = int(cam.get("stream_epoch", 0)) + 1
             cam["observed_state"] = "RECONNECTING"
             if stop.wait(reconnect_delay):
                 break
@@ -1109,12 +1159,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
             if container is not None:
                 with contextlib.suppress(Exception):
                     container.close()
-    analysis_ready.set()
-    if analysis_thread.is_alive():
-        analysis_thread.join(timeout=1.0)
-    ocr_executor.shutdown(wait=False, cancel_futures=True)
-    preview_executor.shutdown(wait=False, cancel_futures=True)
-    _release_pipeline(camera_id, pipeline)
+    _shutdown_worker_threads()
 
 
 def _release_pipeline(camera_id: str, pipeline: object) -> None:
@@ -1127,13 +1172,20 @@ def _stop_worker(camera_id: str, timeout: float = 3.5) -> bool:
         with _WORKERS_LOCK:
             old = _WORKERS.pop(camera_id, None)
         if old is None:
+            if camera_id not in _CAMERAS:
+                with _WORKERS_LOCK:
+                    _STOPPING_WORKERS.pop(camera_id, None)
+                    _WORKER_CONTROL_LOCKS.pop(camera_id, None)
             return True
         old[0].set()
         old[1].join(timeout=timeout)
         alive = old[1].is_alive()
-        if alive:
-            with _WORKERS_LOCK:
+        with _WORKERS_LOCK:
+            if alive:
                 _STOPPING_WORKERS.setdefault(camera_id, []).append(old[1])
+            elif camera_id not in _CAMERAS:
+                _STOPPING_WORKERS.pop(camera_id, None)
+                _WORKER_CONTROL_LOCKS.pop(camera_id, None)
         return not alive
 
 

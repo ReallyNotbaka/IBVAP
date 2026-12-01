@@ -22,6 +22,7 @@ import { MilitarySitrepModal } from "../components/MilitarySitrepModal";
 import { TargetDossierModal } from "../components/TargetDossierModal";
 
 const EMPTY_FENCE: [number, number][] = [];
+const SECURITY_EXCLUDE_TYPES = ["target_entered", "target_exited", "target_lost"];
 
 const CockpitTile = memo(function CockpitTile({
   camera,
@@ -102,9 +103,13 @@ export const Cockpit = memo(function Cockpit({
 }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const { data: cameras = [], isFetched: camerasFetched } = useCameras();
-  const { data: suspects = [] } = useWatchlist();
-  const { data: events = [], isFetched: eventsFetched } = useEvents(25);
+  const { data: suspects = [] } = useWatchlist(drawerOpen);
+  const { data: events = [], isFetched: eventsFetched } = useEvents({
+    limit: 25,
+    exclude_types: SECURITY_EXCLUDE_TYPES,
+  });
 
   const [solo, setSolo] = useState<string | null>(null);
   const [selectedCameraId, setSelectedCameraId] = useState<string | null>(null);
@@ -115,7 +120,6 @@ export const Cockpit = memo(function Cockpit({
   const [showLabels, setShowLabels] = useState(true);
   const [showConfidence, setShowConfidence] = useState(true);
 
-  const [drawerOpen, setDrawerOpen] = useState(false);
   const [fencePoints, setFencePoints] = useState<Record<string, [number, number][]>>({});
   const [drawingFenceFor, setDrawingFenceFor] = useState<string | null>(null);
   const [showFence, setShowFence] = useState(false);
@@ -158,18 +162,23 @@ export const Cockpit = memo(function Cockpit({
       return;
     }
     if (events.length > 0) {
-      const latest = events[0];
-      if (!seenAlertIdsRef.current.has(latest.id)) {
-        const threat = (latest.explanation?.threat_level || latest.explanation?.tier || "LOW").toUpperCase();
-        if (
-          threat === "CRITICAL" ||
-          threat === "RED" ||
-          threat === "HIGH" ||
-          latest.event_type.includes("watchlist") ||
-          latest.event_type.includes("intrusion")
-        ) {
-          playTacticalAlert(threat === "CRITICAL" || threat === "RED" ? "CRITICAL" : "HIGH");
+      let highestAlert: "CRITICAL" | "HIGH" | null = null;
+      for (const ev of events) {
+        if (seenAlertIdsRef.current.has(ev.id)) continue;
+        const threat = (ev.explanation?.threat_level || ev.explanation?.tier || "LOW").toUpperCase();
+        const isCritical =
+          threat === "CRITICAL" || threat === "RED" || ev.event_type.toLowerCase().includes("watchlist");
+        const isHigh = threat === "HIGH" || ev.event_type.toLowerCase().includes("intrusion");
+        if (isCritical) {
+          highestAlert = "CRITICAL";
+          break;
         }
+        if (isHigh) {
+          highestAlert = "HIGH";
+        }
+      }
+      if (highestAlert) {
+        playTacticalAlert(highestAlert);
       }
       seenAlertIdsRef.current = new Set(events.map((ev) => ev.id));
     }

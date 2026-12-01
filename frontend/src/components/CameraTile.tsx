@@ -124,12 +124,13 @@ export const CameraTile = memo(function CameraTile({
   const [transportBusy, setTransportBusy] = useState(false);
   const [seekError, setSeekError] = useState<string | null>(null);
   const [visionMode, setVisionMode] = useState<TacticalVisionMode>("normal");
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
-  const smoothedCoordsRef = useRef<Map<string, [number, number, number, number]>>(new Map());
-  const selectedBoxRef = useRef<Box | null>(null);
-  selectedBoxRef.current = selectedBox;
+  const smoothedTrackCoordsRef = useRef<Map<string, [number, number, number, number]>>(new Map());
+  const smoothedFaceCoordsRef = useRef<Map<string, [number, number, number, number]>>(new Map());
+  const seekSeqRef = useRef(0);
   const lastFenceLenRef = useRef(fencePoints.length);
   const lastFenceAddAtRef = useRef(0);
 
@@ -142,11 +143,14 @@ export const CameraTile = memo(function CameraTile({
 
   // Clear transient overlay/inspection state when switching cameras or epochs
   useEffect(() => {
-    smoothedCoordsRef.current.clear();
+    seekSeqRef.current += 1;
+    smoothedTrackCoordsRef.current.clear();
+    smoothedFaceCoordsRef.current.clear();
     setVideoAspect(null);
     setSelectedBox(null);
     setTargetThumb(null);
     setSeekError(null);
+    setActionError(null);
   }, [camera.id, camera.stream_epoch]);
 
   // Page visibility gate: stop polling when the tab is hidden.
@@ -209,44 +213,54 @@ export const CameraTile = memo(function CameraTile({
     setRetryWaiting(false);
     setRetryStamp(Date.now());
     setImgError(false);
+    setActionError(null);
     try {
       await reconnectCamera(camera.id);
       await qc.invalidateQueries({ queryKey: ["cameras"] });
-    } catch {
-      // Ignored
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Reconnect request failed.");
     }
   }, [camera.id, qc]);
 
   // Pause → seek → resume so a seek never fights an actively playing stream.
   const handleSeek = useCallback(
     async (pos: number) => {
+      const seq = ++seekSeqRef.current;
       const wasPlaying = playback?.state === "playing";
       setTransportBusy(true);
       setSeekError(null);
       try {
         if (wasPlaying) {
           await controlPlayback(camera.id, "pause");
+          if (seekSeqRef.current !== seq) return;
         }
         await seekPlayback(camera.id, pos);
+        if (seekSeqRef.current !== seq) return;
         if (wasPlaying) {
           await controlPlayback(camera.id, "resume");
+          if (seekSeqRef.current !== seq) return;
         }
         await qc.invalidateQueries({ queryKey: ["camera-playback", camera.id] });
       } catch (err) {
-        setSeekError(err instanceof Error ? err.message : "Seek request failed.");
+        if (seekSeqRef.current === seq) {
+          setSeekError(err instanceof Error ? err.message : "Seek request failed.");
+        }
       } finally {
-        setTransportBusy(false);
+        if (seekSeqRef.current === seq) {
+          setTransportBusy(false);
+        }
       }
     },
     [camera.id, playback?.state, qc],
   );
 
   const handleDisable = useCallback(async () => {
+    setActionError(null);
     try {
       await disableCamera(camera.id);
       await qc.invalidateQueries({ queryKey: ["cameras"] });
-    } catch {
-      // Ignored
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Disable camera failed.");
     }
   }, [camera.id, qc]);
 
@@ -331,10 +345,7 @@ export const CameraTile = memo(function CameraTile({
 
   const boxes: Box[] = useMemo(() => {
     const activeKeys = new Set<string>();
-    const filtered = (tracks ?? detections ?? []).filter((item) => {
-      const isIdentified = "identity" in item && Boolean((item as any).identity?.name);
-      return isIdentified || item.confidence >= 0.50;
-    });
+    const filtered = tracks ?? detections ?? [];
 
     const result = filtered.map((item, idx) => {
       const rawBbox = item.bbox_norm;
@@ -343,7 +354,7 @@ export const CameraTile = memo(function CameraTile({
           ? `track-${item.track_id}`
           : `det-${item.class_name}-${idx}`;
       activeKeys.add(trackKey);
-      const prev = smoothedCoordsRef.current.get(trackKey);
+      const prev = smoothedTrackCoordsRef.current.get(trackKey);
       let smoothed = rawBbox;
       if (prev) {
         const alpha = 0.70;
@@ -354,7 +365,7 @@ export const CameraTile = memo(function CameraTile({
           (1 - alpha) * prev[3] + alpha * rawBbox[3],
         ];
       }
-      smoothedCoordsRef.current.set(trackKey, smoothed);
+      smoothedTrackCoordsRef.current.set(trackKey, smoothed);
 
       const [x1, y1, x2, y2] = smoothed;
         const width = x2 - x1;
@@ -451,9 +462,9 @@ export const CameraTile = memo(function CameraTile({
         };
       });
 
-    if (smoothedCoordsRef.current.size > 50) {
-      for (const k of Array.from(smoothedCoordsRef.current.keys())) {
-        if (!activeKeys.has(k)) smoothedCoordsRef.current.delete(k);
+    if (smoothedTrackCoordsRef.current.size > 50) {
+      for (const k of Array.from(smoothedTrackCoordsRef.current.keys())) {
+        if (!activeKeys.has(k)) smoothedTrackCoordsRef.current.delete(k);
       }
     }
 
@@ -482,7 +493,8 @@ export const CameraTile = memo(function CameraTile({
   const isMinimal = preset === "clean" || mode === "minimal";
   const faceBoxes: Box[] = useMemo(() => {
     if (isMinimal) return [];
-    return (faces ?? [])
+    const activeFaceKeys = new Set<string>();
+    const result = (faces ?? [])
       .filter((face) => (face.confidence ?? 0) >= minFaceConf)
       .map((face, fIdx) => {
         const rawBbox = face.bbox_norm;
@@ -495,7 +507,8 @@ export const CameraTile = memo(function CameraTile({
           const cy = Math.round(((rawBbox[1] + rawBbox[3]) / 2) * 20) / 20;
           faceKey = `face-pos-${cx}-${cy}`;
         }
-        const prev = smoothedCoordsRef.current.get(faceKey);
+        activeFaceKeys.add(faceKey);
+        const prev = smoothedFaceCoordsRef.current.get(faceKey);
         let smoothed = rawBbox;
         if (prev) {
           const alpha = 0.70;
@@ -506,7 +519,7 @@ export const CameraTile = memo(function CameraTile({
             (1 - alpha) * prev[3] + alpha * rawBbox[3],
           ];
         }
-        smoothedCoordsRef.current.set(faceKey, smoothed);
+        smoothedFaceCoordsRef.current.set(faceKey, smoothed);
 
         const [x1, y1, x2, y2] = smoothed;
         const conf = face.confidence ?? 0;
@@ -523,6 +536,13 @@ export const CameraTile = memo(function CameraTile({
           faceIndex: fIdx,
         };
       });
+
+    if (smoothedFaceCoordsRef.current.size > 50) {
+      for (const k of Array.from(smoothedFaceCoordsRef.current.keys())) {
+        if (!activeFaceKeys.has(k)) smoothedFaceCoordsRef.current.delete(k);
+      }
+    }
+    return result;
   }, [faces, isMinimal]);
 
   const plateBoxes: Box[] = useMemo(() => {
@@ -704,7 +724,6 @@ export const CameraTile = memo(function CameraTile({
   }, [clearRetryTimer]);
   const handleCloseInspector = useCallback(() => setSelectedBox(null), []);
 
-  const tileStyle = useMemo(() => ({ aspectRatio: effectiveAspect }), [effectiveAspect]);
   const runtimeLabel = observations?.runtime?.toUpperCase() || "DIRECTML";
   const nightInfo = observations?.night;
   const nightTitle = useMemo(() => {
@@ -829,6 +848,26 @@ export const CameraTile = memo(function CameraTile({
         {!fenceDrawing && retryingStream && (
           <div className="self-center pointer-events-none hud-badge !border-[#f2a74b]/60 text-[#fcd9a8] text-[11px] font-mono whitespace-nowrap">
             RETRYING STREAM [{errorCount}/{MJPEG_MAX_RETRIES}]
+          </div>
+        )}
+
+        {actionError && (
+          <div
+            role="alert"
+            className="self-center pointer-events-auto hud-badge !border-[#f57575]/70 !bg-[#311719]/95 text-[#ffd8d8] text-[11px] font-mono max-w-full"
+          >
+            <span className="truncate">{actionError}</span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setActionError(null);
+              }}
+              className="ml-1.5 underline cursor-pointer shrink-0"
+              aria-label="Dismiss camera error"
+            >
+              Dismiss
+            </button>
           </div>
         )}
       </div>
@@ -1028,7 +1067,7 @@ export const CameraTile = memo(function CameraTile({
 
       {/* Video Bottom Status Strip */}
       <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2 pointer-events-none z-20">
-        <TileHealth id={camera.id} />
+        <TileHealth disabled={isDisabled} id={camera.id} pageVisible={pageVisible} />
         <div className="flex items-center gap-1.5">
           {isFootage && playback && (
             <span className="hud-badge text-[11px] text-[#edf1ef] font-mono">

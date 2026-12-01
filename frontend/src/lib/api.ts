@@ -324,7 +324,7 @@ export type EventItem = {
 };
 
 export async function fetchEvents(
-  opts: { limit?: number; tab?: string; camera_id?: string; event_type?: string } | number = 50,
+  opts: { limit?: number; tab?: string; camera_id?: string; event_type?: string; exclude_types?: string[] } | number = 50,
 ): Promise<EventItem[]> {
   const params = new URLSearchParams();
   if (typeof opts === "number") {
@@ -334,12 +334,13 @@ export async function fetchEvents(
     if (opts.tab && opts.tab !== "all") params.set("tab", opts.tab);
     if (opts.camera_id) params.set("camera_id", opts.camera_id);
     if (opts.event_type) params.set("event_type", opts.event_type);
+    if (opts.exclude_types && opts.exclude_types.length > 0) {
+      params.set("exclude_types", opts.exclude_types.join(","));
+    }
   }
   const r = await fetch(base(`/api/v1/events?${params.toString()}`));
   if (!r.ok) throw new Error(`events ${r.status}`);
   const j = await r.json();
-  // Backward-compatible: backend may return an unpaginated list or a
-  // paginated { items, total } envelope (Task 5). Accept both.
   if (Array.isArray(j)) return j as EventItem[];
   if (j && Array.isArray((j as { items?: unknown }).items)) return (j as { items: EventItem[] }).items;
   return [];
@@ -548,17 +549,17 @@ export function useCameras(enabled = true) {
 }
 
 export function useEvents(
-  opts: { limit?: number; tab?: string; camera_id?: string; event_type?: string } | number = 50,
+  opts: { limit?: number; tab?: string; camera_id?: string; event_type?: string; exclude_types?: string[] } | number = 50,
   enabled = true,
 ) {
-  // Canonical key shape for all callers so caches/invalidation stay unified.
   const normalized = typeof opts === "number" ? { limit: opts } : opts;
   const limit = normalized.limit ?? 50;
   const tab = normalized.tab ?? "all";
   const cameraId = normalized.camera_id ?? "";
   const eventType = normalized.event_type ?? "";
+  const excludeKey = normalized.exclude_types?.length ? normalized.exclude_types.join(",") : "";
   return useQuery({
-    queryKey: ["events", limit, tab, cameraId, eventType],
+    queryKey: ["events", limit, tab, cameraId, eventType, excludeKey],
     queryFn: () => fetchEvents(normalized),
     refetchInterval: limit > 50 ? 4000 : 2500,
     staleTime: 2000,

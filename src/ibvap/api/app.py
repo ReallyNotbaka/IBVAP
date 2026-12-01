@@ -100,8 +100,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
     yield
     set_main_event_loop(None)
-    # Task 5: shutdown cleanup — stop camera workers, then release the DB engine.
+    # Task 5: shutdown cleanup — stop camera workers, drain evidence offload, then release DB engine.
     try:
+        from ibvap.core.evidence import shutdown_evidence_executor
+        from ibvap.core.watchlist import get_watchlist_store
         from ibvap.db import dispose_engine
         from ibvap.services.stream_worker import _CAMERAS, _stop_worker
 
@@ -110,6 +112,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 await asyncio.to_thread(_stop_worker, cam_id)
             except Exception:
                 logging.getLogger(__name__).warning("worker stop failed", extra={"camera_id": cam_id}, exc_info=True)
+        await asyncio.to_thread(get_watchlist_store().flush)
+        await asyncio.to_thread(shutdown_evidence_executor)
         await dispose_engine()
     except Exception:
         logging.getLogger(__name__).warning("shutdown cleanup incomplete", exc_info=True)

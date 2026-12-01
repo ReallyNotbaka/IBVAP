@@ -68,6 +68,7 @@ DEFAULT_POLICY = SSRFPolicy(
 # decisions always reflect the current policy (rebinding-safe within TTL).
 _DNS_CACHE: dict[str, tuple[list[str], float]] = {}
 _DNS_CACHE_TTL = 30.0
+_DNS_CACHE_MAX = 256
 _DNS_CACHE_LOCK = threading.Lock()
 
 
@@ -240,6 +241,12 @@ def resolve_and_validate(
     validate_resolved_ips(ips, policy)
     if not bypass_cache:
         with _DNS_CACHE_LOCK:
+            if len(_DNS_CACHE) >= _DNS_CACHE_MAX and host not in _DNS_CACHE:
+                expired = [k for k, (_, ts) in _DNS_CACHE.items() if (now - ts) >= _DNS_CACHE_TTL]
+                for k in expired:
+                    _DNS_CACHE.pop(k, None)
+                if len(_DNS_CACHE) >= _DNS_CACHE_MAX:
+                    _DNS_CACHE.pop(next(iter(_DNS_CACHE)), None)
             _DNS_CACHE[host] = (list(ips), now)
     return ips
 
@@ -272,7 +279,7 @@ def check_http_redirect(
     if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
         return url
     if _depth >= 3:
-        return url
+        raise SSRFError("blocked_redirect", "Too many redirects")
 
     target_host = parsed.hostname
     if pinned_ip:

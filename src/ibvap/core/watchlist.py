@@ -242,6 +242,9 @@ class WatchlistStore:
             logger.info("Loaded %d watchlist targets from %s", len(self._entries), self.storage_path)
         except Exception as ex:
             logger.warning("Failed to load watchlist from %s: %s", self.storage_path, ex)
+            with contextlib.suppress(OSError):
+                backup = self.storage_path.with_suffix(f".corrupt.{int(time.time())}.json")
+                self.storage_path.replace(backup)
 
     def _save(self, sync: bool = True) -> None:
         # Whole save under the lock (RLock: callers already hold it): snapshot,
@@ -271,6 +274,7 @@ class WatchlistStore:
                         "vehicle_description": e.vehicle_description,
                     }
                 )
+            tmp_path: Path | None = None
             try:
                 self.storage_path.parent.mkdir(parents=True, exist_ok=True)
                 tmp_path = self.storage_path.with_suffix(f".{uuid.uuid4().hex[:8]}.tmp")
@@ -279,6 +283,9 @@ class WatchlistStore:
                 tmp_path.replace(self.storage_path)
             except Exception as ex:
                 logger.error("Failed to persist watchlist to %s: %s", self.storage_path, ex)
+            finally:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
 
     def add_entry(self, entry: WatchlistEntry) -> None:
         with self._lock:

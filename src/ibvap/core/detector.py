@@ -328,8 +328,8 @@ class ONNXDetectorProvider:
                 # Reject boxes covering virtually the entire frame
                 if bw_norm > 0.94 and bh_norm > 0.90:
                     continue
-                # Require confidence >= 0.50 for person detections
-                if conf < 0.50:
+                # Respect configured detection confidence threshold (clamped to sane floor)
+                if conf < effective_conf:
                     continue
 
             detections.append(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -94,7 +95,7 @@ async def _post_webhook(url: str, payload: dict[str, Any], timeout_s: float) -> 
     ACCEPTED RISK (operator-configured URL + per-call revalidation + no
     redirects; see SDD ledger note). Raises SSRFError on policy denial.
     """
-    clean_url, ips = resolve_webhook_url(url)
+    clean_url, ips = await asyncio.to_thread(resolve_webhook_url, url)
     parsed = urllib.parse.urlparse(clean_url)
     target, headers = clean_url, None
     if parsed.scheme.lower() == "http" and ips:

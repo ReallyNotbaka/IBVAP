@@ -19,6 +19,7 @@ import numpy as np
 from ibvap.core.detector import DetectorProvider, MockPersonDetector, ONNXDetectorProvider
 
 logger = logging.getLogger(__name__)
+MAX_MODEL_DOWNLOAD_BYTES = 220 * 1024 * 1024
 
 YOLO_MODELS_MANIFEST: dict[str, dict[str, Any]] = {
     "yolo26n": {
@@ -123,17 +124,20 @@ class ThreadSafeDetectorHandle:
         except Exception as ex:
             logger.warning("Pre-warm dummy inference on new detector failed: %s", ex)
 
-        # Acquire exclusive write lock: wait for all in-flight writers & inferences to drain
+        # Acquire exclusive write intent first so new readers queue behind the swap.
         with self._cond:
-            while self._is_writing or self._active_readers > 0:
+            while self._is_writing:
                 self._cond.wait()
             self._is_writing = True
-
-            old_detector = self._detector
-            self._detector = new_detector
-            self._active_model_name = model_name
-            self._is_writing = False
-            self._cond.notify_all()
+            try:
+                while self._active_readers > 0:
+                    self._cond.wait()
+                old_detector = self._detector
+                self._detector = new_detector
+                self._active_model_name = model_name
+            finally:
+                self._is_writing = False
+                self._cond.notify_all()
 
         # Cleanly deallocate old DirectML ONNX session and invoke garbage collector
         del old_detector
@@ -203,7 +207,12 @@ class ModelDownloadManager:
     def save_model_file(self, model_name: str, content: bytes) -> Path:
         """Atomically persist uploaded or downloaded weights."""
         meta = YOLO_MODELS_MANIFEST.get(model_name)
-        filename = meta["filename"] if meta else f"{model_name}.onnx"
+        if meta is None:
+            if not model_name or "/" in model_name or "\\" in model_name or ".." in model_name:
+                raise ValueError(f"Invalid model name: {model_name!r}")
+            filename = f"{model_name}.onnx"
+        else:
+            filename = meta["filename"]
         target = self.models_dir / filename
         tmp = target.with_name(f"{target.name}.{uuid.uuid4().hex[:8]}.tmp")
         try:
@@ -224,7 +233,12 @@ class ModelDownloadManager:
         if model_name == "yolo26n":
             raise ValueError("Base default model 'yolo26n' cannot be deleted.")
         meta = YOLO_MODELS_MANIFEST.get(model_name)
-        filename = meta["filename"] if meta else f"{model_name}.onnx"
+        if meta is None:
+            if not model_name or "/" in model_name or "\\" in model_name or ".." in model_name:
+                raise ValueError(f"Invalid model name: {model_name!r}")
+            filename = f"{model_name}.onnx"
+        else:
+            filename = meta["filename"]
         target = self.models_dir / filename
         with self._lock:
             prog = self._progress.get(model_name)
@@ -251,14 +265,22 @@ class ModelDownloadManager:
             raise ValueError(f"Unknown model variant: {model_name}")
 
         download_url = url or meta["download_url"]
+        if not download_url.startswith(("https://", "http://")):
+            raise ValueError("Download URL must use http:// or https://")
         target = self.models_dir / meta["filename"]
         tmp = target.with_name(f"{target.name}.{uuid.uuid4().hex[:8]}.tmp")
 
-        prog = self.get_or_create_progress(model_name)
-        prog.status = "downloading"
-        prog.downloaded_bytes = 0
-        prog.total_bytes = meta["size_bytes"]
-        prog.error_message = ""
+        with self._lock:
+            prog = self._progress.get(model_name)
+            if prog is None:
+                prog = DownloadProgress(model_name=model_name)
+                self._progress[model_name] = prog
+            elif prog.status in {"downloading", "verifying"}:
+                return
+            prog.status = "downloading"
+            prog.downloaded_bytes = 0
+            prog.total_bytes = meta["size_bytes"]
+            prog.error_message = ""
 
         start_time = time.time()
         last_calc_time = start_time
@@ -272,13 +294,23 @@ class ModelDownloadManager:
                 if response.status_code != 200:
                     raise RuntimeError(f"HTTP {response.status_code} from download server")
 
-                total = int(response.headers.get("content-length", meta["size_bytes"]))
+                raw_cl = response.headers.get("content-length")
+                if raw_cl and raw_cl.isdigit():
+                    total = int(raw_cl)
+                    if total > MAX_MODEL_DOWNLOAD_BYTES:
+                        raise RuntimeError(f"Model download exceeds maximum size ({MAX_MODEL_DOWNLOAD_BYTES} bytes)")
+                else:
+                    total = meta["size_bytes"]
                 prog.total_bytes = total
 
                 with open(tmp, "wb") as f:
                     async for chunk in response.aiter_bytes(chunk_size=65536):
-                        f.write(chunk)
                         prog.downloaded_bytes += len(chunk)
+                        if prog.downloaded_bytes > MAX_MODEL_DOWNLOAD_BYTES:
+                            raise RuntimeError(
+                                f"Model download exceeds maximum size ({MAX_MODEL_DOWNLOAD_BYTES} bytes)"
+                            )
+                        f.write(chunk)
                         prog.progress_percent = round((prog.downloaded_bytes / max(1, prog.total_bytes)) * 100, 1)
 
                         now = time.time()

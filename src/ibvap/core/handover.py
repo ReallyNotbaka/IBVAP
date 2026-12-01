@@ -54,6 +54,7 @@ class HandoverEngine:
         self._identity_map: dict[str, str] = {}
         # Plate to dossier lookup: plate -> dossier_id
         self._plate_map: dict[str, str] = {}
+        self._last_obs_frame_at: dict[str, float] = {}
 
     def update_observations(
         self,
@@ -74,6 +75,12 @@ class HandoverEngine:
                 obs = observations_map.get(cam_id)
                 if not obs:
                     continue
+                frame_at = obs.get("frame_at")
+                if frame_at is not None:
+                    frame_at_f = float(frame_at)
+                    if self._last_obs_frame_at.get(cam_id) == frame_at_f:
+                        continue
+                    self._last_obs_frame_at[cam_id] = frame_at_f
 
                 tracks = obs.get("tracks", [])
                 for track in tracks:

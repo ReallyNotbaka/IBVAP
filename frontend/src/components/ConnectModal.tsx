@@ -9,11 +9,10 @@ import {
 } from "./Icons";
 import { ModalShell } from "./ui/ModalShell";
 
-function isFootagePath(value: string, protocol?: string): boolean {
+function isFootagePath(value: string): boolean {
   const clean = value.trim().replace(/^["']|["']$/g, "").trim();
   if (/^(https?|rtsps?|mjpeg|hls|whip|synthetic):\/\//i.test(clean)) return false;
   return (
-    protocol === "file" ||
     clean.startsWith("file://") ||
     /^[a-zA-Z]:[/\\]/.test(clean) ||
     (!clean.includes("://") && !/^(?:\d{1,3}\.){3}\d{1,3}/.test(clean) && /\.(mp4|mov|avi|mkv|webm)$/i.test(clean))
@@ -115,12 +114,18 @@ export const ConnectModal = memo(function ConnectModal() {
   // Intelligent URL / IP parser that extracts custom ports and protocols freely
   const handleAddressChange = useCallback((raw: string) => {
     const trimmed = raw.trim().replace(/^["']|["']$/g, "").trim();
-    if (isFootagePath(trimmed, protocol)) {
+    if (isFootagePath(trimmed)) {
       setAddress(trimmed);
       setProtocol("file");
       setPort("");
       setStreamPath("");
       return;
+    }
+
+    if (protocol === "file") {
+      setProtocol("http");
+      setPort("4747");
+      setStreamPath("video");
     }
 
     // Parse full URLs or explicit host:port[/path], skipping partial numeric IPs
@@ -200,7 +205,7 @@ export const ConnectModal = memo(function ConnectModal() {
   const liveEndpoint = useMemo(() => {
     const cleanAddr = address.trim().replace(/^["']|["']$/g, "").trim();
     if (!cleanAddr) return "";
-    if (isFootagePath(cleanAddr, protocol)) return cleanAddr;
+    if (isFootagePath(cleanAddr)) return cleanAddr;
     const { host, port: extractedPort } = extractHostAndPort(cleanAddr, port);
     const cleanProto = protocol.trim() || "http";
     const cleanPath = streamPath.trim().replace(/^\/+/, "");
@@ -211,7 +216,7 @@ export const ConnectModal = memo(function ConnectModal() {
 
   const doTest = useCallback(async () => {
     const cleanAddress = address.trim().replace(/^["']|["']$/g, "").trim();
-    const isFile = isFootagePath(cleanAddress, protocol);
+    const isFile = isFootagePath(cleanAddress);
 
     let endpoint = "";
     if (isFile) {
@@ -245,7 +250,7 @@ export const ConnectModal = memo(function ConnectModal() {
         protocol: isFile ? "file" : undefined,
         username: username || undefined,
         password: password || undefined,
-        site_cidr_allowlist: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
+        site_cidr_allowlist: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"],
         signal: ctrl.signal,
       });
       setResult(data);
@@ -263,7 +268,7 @@ export const ConnectModal = memo(function ConnectModal() {
 
   const doSave = useCallback(async () => {
     const cleanAddress = address.trim().replace(/^["']|["']$/g, "").trim();
-    const isFile = isFootagePath(cleanAddress, protocol);
+    const isFile = isFootagePath(cleanAddress);
 
     let endpoint = "";
     let cameraName = "";
@@ -305,7 +310,7 @@ export const ConnectModal = memo(function ConnectModal() {
         site_id: "00000000-0000-0000-0000-000000000001",
         username: username || undefined,
         password: password || undefined,
-        site_cidr_allowlist: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
+        site_cidr_allowlist: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"],
         name: cameraName,
         source_type: sourceType,
         protocol: cleanProtocol as any,
@@ -658,13 +663,9 @@ export const ConnectModal = memo(function ConnectModal() {
             {result.probe.preview_b64 ? (
               <img src={result.probe.preview_b64} alt="Preview" className="max-h-56 w-full object-contain rounded-[var(--r-control)] bg-black" />
             ) : (
-              !isFootagePath(address, protocol) && protocol.startsWith("http") && liveEndpoint && (
-                <img
-                  src={liveEndpoint}
-                  alt="Preview"
-                  className="max-h-56 w-full object-contain rounded-[var(--r-control)] bg-black"
-                />
-              )
+              <div className="flex h-36 w-full items-center justify-center rounded-[var(--r-control)] bg-black/80 px-4 text-center text-xs font-mono text-[#a1aeaa]">
+                Server verified stream metadata. Live preview will open in the cockpit.
+              </div>
             )}
             <div className="grid grid-cols-3 gap-2 text-[11px] text-[#dae1de] mt-2 pt-2 border-t border-[#283237] font-mono">
               <span>Codec: {result.probe.codec}</span>

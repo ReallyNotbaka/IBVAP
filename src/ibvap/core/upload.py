@@ -26,11 +26,13 @@ def _ensure_dir(path: Path) -> None:
 
 
 def validate_filename(name: str) -> None:
-    p = Path(name)
+    if not name or "\x00" in name:
+        raise ValueError("Invalid filename")
+    p = Path(name.replace("\\", "/"))
     if p.suffix.lower() not in ALLOWED_EXTS:
         raise ValueError(f"Unsupported extension {p.suffix}")
-    # prevent path traversal
-    if ".." in Path(name).parts or name.startswith("/") or ":" in name:
+    # prevent path traversal on both POSIX and Windows
+    if ".." in p.parts or name.startswith(("/", "\\")) or ":" in name:
         raise ValueError("Invalid filename")
 
 

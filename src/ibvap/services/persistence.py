@@ -186,7 +186,8 @@ async def save_camera_to_db(cam_data: dict[str, Any]) -> None:
         try:
             cam_uuid = uuid.UUID(str(raw_id))
         except (ValueError, TypeError):
-            cam_uuid = uuid.uuid4()
+            logger.warning("save_camera_invalid_uuid", camera_id=raw_id)
+            return
 
         raw_site = cam_data.get("site_id")
         try:
@@ -321,6 +322,8 @@ async def save_outbox_event_to_db(entry: OutboxEntry) -> None:
                 )
                 session.add(db_outbox)
                 await session.commit()
+    except IntegrityError:
+        logger.debug("save_outbox_event_duplicate", event_id=entry.id, dedup_key=entry.dedup_key)
     except Exception as e:
         logger.warning("save_outbox_event_error", error=str(e), event_id=entry.id)
 
@@ -470,6 +473,7 @@ async def init_persistence(settings: Settings | None = None) -> None:
         await ensure_default_hierarchy(settings)
 
         # 1. Restore Cameras
+        cameras_to_start: list[str] = []
         async with _db_write_guard():
             sm = get_sessionmaker(settings)
             async with sm() as session:
@@ -542,7 +546,7 @@ async def init_persistence(settings: Settings | None = None) -> None:
                     if cam.desired_state != "DISABLED" and not (
                         cam.endpoint and cam.endpoint.startswith("synthetic://")
                     ):
-                        await asyncio.to_thread(_start_camera_worker, cam_id)
+                        cameras_to_start.append(cam_id)
 
                 logger.info("cameras_restored_from_db", count=len(saved_cameras))
 
@@ -591,6 +595,9 @@ async def init_persistence(settings: Settings | None = None) -> None:
                         }
             except Exception:
                 pass
+
+        for cam_id in cameras_to_start:
+            await asyncio.to_thread(_start_camera_worker, cam_id)
 
     except Exception as e:
         logger.error("persistence_initialization_error", error=str(e))

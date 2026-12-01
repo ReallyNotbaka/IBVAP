@@ -808,6 +808,17 @@ class MiniPipeline:
                 assert trk.identity is not None
                 ident = trk.identity
                 dedup = f"{camera_id}:watchlist:{ident['entry_id']}:{trk.track_id}:{stream_epoch}"
+                is_plate_match = ident.get("target_type") == "plate"
+                explanation: dict[str, Any] = {
+                    "rule": "watchlist_plate_match" if is_plate_match else "watchlist_biometric_match",
+                    "suspect_id": ident["entry_id"],
+                    "suspect_name": ident["name"],
+                    "threat_level": ident.get("threat_level", ident.get("tier", "RED")),
+                    "score": round(ident["score"], 3),
+                    "tier": ident.get("tier", "RED"),
+                }
+                if ident.get("plate_number"):
+                    explanation["plate"] = ident["plate_number"]
                 ev_watchlist = {
                     "camera_id": camera_id,
                     "stream_epoch": stream_epoch,
@@ -816,14 +827,7 @@ class MiniPipeline:
                     "track_id": trk.track_id,
                     "bbox_norm": trk.bbox_norm,
                     "confidence": ident["score"],
-                    "explanation": {
-                        "rule": "watchlist_biometric_match",
-                        "suspect_id": ident["entry_id"],
-                        "suspect_name": ident["name"],
-                        "threat_level": ident.get("threat_level", ident.get("tier", "RED")),
-                        "score": round(ident["score"], 3),
-                        "tier": ident.get("tier", "RED"),
-                    },
+                    "explanation": explanation,
                     "model_id": getattr(self, "model_id", "sface"),
                 }
                 _attach_frame_evidence(ev_watchlist, frame, trk.bbox_norm)

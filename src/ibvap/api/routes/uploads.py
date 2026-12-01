@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import shutil
 import time
 import uuid
 from pathlib import Path
@@ -32,6 +33,7 @@ logger = structlog.get_logger(__name__)
 
 _UPLOADS: dict[str, dict[str, Any]] = {}
 _FINALIZE_LOCKS: dict[str, asyncio.Lock] = {}
+_ANALYZE_SEMAPHORE = asyncio.Semaphore(2)
 UPLOAD_RETENTION_SECONDS = 24 * 60 * 60
 UPLOAD_ROOTS = (Path("data/uploads"), Path("data/quarantine"))
 UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1MB streaming chunks (no unbounded read)
@@ -54,6 +56,7 @@ def cleanup_expired_uploads(now: float | None = None) -> int:
             continue
         _remove_path(data.get("path"))
         _UPLOADS.pop(upload_id, None)
+        _FINALIZE_LOCKS.pop(upload_id, None)
         removed += 1
     for root in UPLOAD_ROOTS:
         if not root.exists():
@@ -241,9 +244,10 @@ async def finalize_upload(upload_id: str, _auth: bool = Depends(require_api_toke
         # promote
         ppath = promoted_path(upload_id, str(data["filename"]))
         ppath.parent.mkdir(parents=True, exist_ok=True)
-        qpath.rename(ppath)
+        await asyncio.to_thread(shutil.move, str(qpath), str(ppath))
         data["status"] = "promoted"
         data["path"] = str(ppath)
+        _FINALIZE_LOCKS.pop(upload_id, None)
         return _public_upload_payload(data)
 
 
@@ -324,7 +328,8 @@ async def analyze_upload(
             }
 
         # CPU-heavy decode/inference must not block the event loop.
-        return await asyncio.to_thread(_run_analysis)
+        async with _ANALYZE_SEMAPHORE:
+            return await asyncio.to_thread(_run_analysis)
     except Exception as e:
         # Log full detail server-side; return generic message to avoid info disclosure.
         logger.error("upload_analysis_failed", upload_id=upload_id, error=str(e))

@@ -159,7 +159,7 @@ def build_banner(host: str, port: int, hardware_info: str | None = None) -> str:
         "=" * 66,
         f"  Web Dashboard   : {url}",
         f"  Interactive API : {url}/docs",
-        f"  Health Status   : {url}/health",
+        f"  Health Status   : {url}/api/v1/health",
         f"  Compute Device  : {hw}",
         "  Models Loaded   : YOLO26n (ONNX), YuNet Face, SFace Embedder",
         "  Persistence     : Async SQLAlchemy Engine",
@@ -193,6 +193,20 @@ def main(argv: list[str] | None = None) -> int:
         from dotenv import load_dotenv
 
         load_dotenv(root / ".env", override=False)
+
+    dev_tokens = {"", "ibvap-local-dev-token", "change-me-to-a-long-random-secret"}
+    dev_keys = {"", "ibvap-local-dev-credential-key-32b"}
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        api_token = os.environ.get("IBVAP_API_TOKEN", "").strip()
+        cred_key = os.environ.get("IBVAP_CREDENTIAL_KEY", "").strip()
+        if api_token in dev_tokens or cred_key in dev_keys:
+            print(
+                f"[Launcher] ERROR: Refusing to bind to non-loopback host '{args.host}' "
+                "with default or empty IBVAP_API_TOKEN / IBVAP_CREDENTIAL_KEY. "
+                "Set unique secrets in .env or environment first.",
+                file=sys.stderr,
+            )
+            return 2
 
     # Ensure sensible local runtime defaults if not provided in .env or environment
     os.environ.setdefault("IBVAP_API_TOKEN", "ibvap-local-dev-token")

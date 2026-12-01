@@ -93,6 +93,24 @@ def _get_memory_telemetry() -> dict[str, Any]:
             percent = float(m.load)
         except Exception:
             pass
+    elif sys.platform.startswith("linux"):
+        try:
+            meminfo: dict[str, int] = {}
+            with open("/proc/meminfo", encoding="utf-8") as fh:
+                for line in fh:
+                    parts = line.split(":", 1)
+                    if len(parts) == 2:
+                        val_parts = parts[1].strip().split()
+                        if val_parts and val_parts[0].isdigit():
+                            meminfo[parts[0]] = int(val_parts[0])  # KiB
+            if "MemTotal" in meminfo and meminfo["MemTotal"] > 0:
+                total_kb = meminfo["MemTotal"]
+                avail_kb = meminfo.get("MemAvailable", meminfo.get("MemFree", 0))
+                total_mb = total_kb // 1024
+                avail_mb = avail_kb // 1024
+                percent = round(max(0.0, min(100.0, (1.0 - avail_kb / total_kb) * 100.0)), 1)
+        except Exception:
+            pass
     return {
         "memory_total_mb": total_mb,
         "memory_avail_mb": avail_mb,
@@ -216,7 +234,11 @@ async def health(request: Request) -> HealthResponse:
             "database": db_status,
             "media": "pyav-18.1.0",
             "media_gateway": media_gateway_status,
-            "gpu": "directml-active" if gpu["directml_available"] else "cpu-only",
+            "gpu": (
+                "directml-active"
+                if gpu["directml_available"]
+                else ("cuda-active" if gpu["cuda_available"] else "cpu-only")
+            ),
             "memory": f"{mem['memory_percent']}% ({mem['memory_used_mb']}/{mem['memory_total_mb']} MB)",
             "storage_pressure": str(storage_stat),
         },

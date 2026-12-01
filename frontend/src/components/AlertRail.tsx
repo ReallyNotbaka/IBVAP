@@ -2,10 +2,14 @@ import { useState } from "react";
 import { useEvents } from "../lib/api";
 import { ChevronDownIcon, ChevronUpIcon } from "./Icons";
 
-const NOISY_FOV_TYPES = new Set(["target_entered", "target_exited", "target_lost"]);
+const NOISY_FOV_TYPES_LIST = ["target_entered", "target_exited", "target_lost"];
+const NOISY_FOV_TYPES = new Set(NOISY_FOV_TYPES_LIST);
 
 export function AlertRail({ limit = 10 }: { limit?: number }) {
-  const { data: rawEvents = [] } = useEvents(limit <= 10 ? 25 : 50);
+  const { data: rawEvents = [] } = useEvents({
+    limit: limit <= 10 ? 25 : 50,
+    exclude_types: NOISY_FOV_TYPES_LIST,
+  });
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [expandedCount, setExpandedCount] = useState(false);
 

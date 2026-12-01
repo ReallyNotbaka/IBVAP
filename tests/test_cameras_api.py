@@ -40,6 +40,7 @@ def test_ip_webcam_uses_mjpeg_demuxer(monkeypatch: Any) -> None:
                 "options": {
                     "timeout": "3000000",
                     "stimeout": "3000000",
+                    "rw_timeout": "3000000",
                     "analyzeduration": "3000000",
                     "probesize": "500000",
                     "follow_redirects": "0",

@@ -127,7 +127,7 @@ def transactional_write(
                 curr_loop = None
 
             if curr_loop is main_loop:
-                t1 = main_loop.create_task(dispatch_c2_webhook(event))
+                t1 = main_loop.create_task(dispatch_c2_webhook(dict(event)))
                 _BACKGROUND_TASKS.add(t1)
                 t1.add_done_callback(_on_background_done)
                 if should_persist_db:
@@ -135,7 +135,7 @@ def transactional_write(
                     _BACKGROUND_TASKS.add(t2)
                     t2.add_done_callback(_on_background_done)
             else:
-                f1 = asyncio.run_coroutine_threadsafe(dispatch_c2_webhook(event), main_loop)
+                f1 = asyncio.run_coroutine_threadsafe(dispatch_c2_webhook(dict(event)), main_loop)
                 f1.add_done_callback(_consume_future_exc)
                 if should_persist_db:
                     f2 = asyncio.run_coroutine_threadsafe(save_outbox_event_to_db(entry), main_loop)

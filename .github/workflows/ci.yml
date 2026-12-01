@@ -158,4 +158,5 @@ jobs:
           cache-dependency-path: frontend/package.json
       - run: npm ci --legacy-peer-deps
       - run: npm run typecheck
+      - run: npm run test:unit
       - run: npm run build

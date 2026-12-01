@@ -26,11 +26,12 @@ services:
       interval: 10s
       retries: 10
       start_period: 15s
-    profiles: ["dev", "cpu"]
+    profiles: ["dev", "cpu", "openvino", "cuda"]
 
   # - observability stack (Prometheus + Grafana) omitted in dev for brevity; see docs/
 
   app:
+    profiles: ["dev", "cpu", "openvino", "cuda"]
     build:
       context: .
       args:
@@ -50,6 +51,7 @@ services:
       IBVAP_MEDIA__SITE_CIDR_ALLOWLIST: '["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","100.64.0.0/10"]'
     volumes:
       - ./data:/app/data
+      - ./models:/app/models:ro
     depends_on:
       postgres:
         condition: service_healthy

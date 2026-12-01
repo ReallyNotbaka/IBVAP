@@ -9,7 +9,11 @@ echo ==================================================================
 
 where uv >nul 2>nul
 if !ERRORLEVEL! equ 0 (
-    uv run --no-sync python run.py %*
+    if exist ".venv" (
+        uv run --no-sync python run.py %*
+    ) else (
+        uv run python run.py %*
+    )
     goto :done
 )
 

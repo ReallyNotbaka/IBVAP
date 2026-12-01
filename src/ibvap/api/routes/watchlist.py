@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 import structlog
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ibvap.api.auth import require_api_token
 from ibvap.core.face import FaceDetector, FaceRecognizer
@@ -77,7 +77,7 @@ class PlateEnrollRequest(BaseModel):
     threat_level: str = "HIGH"
     notes: str = ""
     vehicle_description: str | None = None
-    thumbnail_b64: str | None = None
+    thumbnail_b64: str | None = Field(default=None, max_length=256_000)
 
 
 @router.get("", response_model=WatchlistResponse)
