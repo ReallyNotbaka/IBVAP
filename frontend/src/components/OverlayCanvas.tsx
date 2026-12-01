@@ -109,7 +109,7 @@ export const OverlayCanvas = memo(function OverlayCanvas({
   const uid = useId().replace(/:/g, "");
   const fSelected = `selected-target-glow-${uid}`;
   const fCritical = `critical-target-glow-${uid}`;
-  const fRoi = "roi-intruder-glow";
+  const fRoi = `roi-intruder-glow-${uid}`;
 
   const filteredBoxes = useMemo(
     () =>
@@ -163,12 +163,16 @@ export const OverlayCanvas = memo(function OverlayCanvas({
         const hasTrack = Boolean(b.trackId);
         const isSelected = Boolean(selectedTrackId && b.trackId === selectedTrackId);
         const elementKey = b.trackId
-          ? `track-${b.label}-${b.trackId}`
+          ? `track-${b.isPlate ? "plate-" : ""}${b.label}-${b.trackId}`
           : `det-${b.label}-${idx}`;
 
         // Micro-badge sizing and text formatting: clearly display target's name
         const formattedLabel = b.isFenceIntrusion
-          ? (b.targetName ? `ROI INTRUDER: [${b.targetName}]` : "ROI INTRUDER")
+          ? (b.targetName
+              ? `ROI INTRUDER: [${b.targetName}]`
+              : b.plateText
+              ? `ROI INTRUDER: [${b.plateText.toUpperCase()}]`
+              : "ROI INTRUDER")
           : b.targetName
           ? (b.isCritical ? `CRITICAL: [${b.targetName}]` : `[${b.targetName}]`)
           : b.isPlate

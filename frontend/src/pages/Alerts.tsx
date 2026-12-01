@@ -18,7 +18,17 @@ import { PageHeader } from "../components/ui/PageHeader";
 
 type AlertTab = "all" | "watchlist" | "intrusions" | "exits" | "system";
 
-const NOISY_FOV_TYPES = new Set(["target_entered", "target_exited", "target_lost"]);
+const NOISY_FOV_TYPES_LIST = ["target_entered", "target_exited", "target_lost"];
+const NOISY_FOV_TYPES = new Set(NOISY_FOV_TYPES_LIST);
+
+function getEffectiveThreat(ev: EventItem): string {
+  const explicit = ev.explanation?.threat_level || ev.explanation?.tier;
+  if (explicit) return explicit.toUpperCase();
+  const etype = (ev.event_type || "").toLowerCase();
+  if (etype.includes("watchlist") || etype.includes("suspect")) return "CRITICAL";
+  if (etype.includes("intrusion") || etype.includes("line") || etype.includes("loiter")) return "HIGH";
+  return "INFO";
+}
 
 // CSV cell escape: quote every field, double embedded quotes, and guard
 // formula injection by prefixing cells starting with = + - @ (or tab/CR)
@@ -43,7 +53,10 @@ export function Alerts() {
   const [selectedEvidenceEvent, setSelectedEvidenceEvent] = useState<EventItem | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  const { data: rawEvents = [], isLoading, isError, refetch } = useEvents({ limit: 100 });
+  const { data: rawEvents = [], isLoading, isError, refetch } = useEvents({
+    limit: 100,
+    exclude_types: NOISY_FOV_TYPES_LIST,
+  });
   const { data: cameras = [] } = useCameras();
 
   const cameraMap = useMemo(() => {
@@ -139,7 +152,7 @@ export function Alerts() {
 
       // Threat filter
       if (threatFilter !== "all") {
-        const rawThreat = (ev.explanation?.threat_level || ev.explanation?.tier || "INFO").toUpperCase();
+        const rawThreat = getEffectiveThreat(ev);
         const normalizedThreat =
           rawThreat === "RED"
             ? "CRITICAL"
@@ -157,11 +170,15 @@ export function Alerts() {
         const zone = (ev.zone_id || "").toLowerCase();
         const rule = (ev.explanation?.rule || "").toLowerCase();
         const type = (ev.event_type || "").toLowerCase();
+        const plate = (ev.explanation?.plate || "").toLowerCase();
+        const observed = (ev.explanation?.observed || "").toLowerCase();
         const trackStr = ev.track_id !== undefined ? String(ev.track_id) : "";
 
         return (
           camName.includes(q) ||
           suspect.includes(q) ||
+          plate.includes(q) ||
+          observed.includes(q) ||
           zone.includes(q) ||
           rule.includes(q) ||
           type.includes(q) ||
@@ -218,7 +235,7 @@ export function Alerts() {
     const rows = filteredEvents.map(({ event: ev, count, latestTime }) => {
       const isoTime = latestTime ? new Date(latestTime * 1000).toISOString() : "";
       const camName = cameraMap.get(ev.camera_id) || ev.camera_id;
-      const threat = (ev.explanation?.threat_level || ev.explanation?.tier || "INFO").toUpperCase();
+      const threat = getEffectiveThreat(ev);
       const target = ev.explanation?.suspect_name || ev.explanation?.plate || ev.explanation?.rule || "";
       const conf = ev.confidence !== undefined ? Math.round(ev.confidence * 100) : "";
 
@@ -246,7 +263,7 @@ export function Alerts() {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const formatTime = (epochSeconds?: number) => {

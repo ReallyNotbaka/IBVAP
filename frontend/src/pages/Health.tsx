@@ -16,10 +16,12 @@ function CameraHealthRow({ camera }: { camera: Camera }) {
   const [reconnecting, setReconnecting] = useState(false);
   const [reconnectError, setReconnectError] = useState("");
 
-  const { data: health, isLoading } = useQuery({
+  const isDisabled = camera.observed_state === "DISABLED";
+  const { data: health } = useQuery({
     queryKey: ["camera-health", camera.id],
     queryFn: () => fetchCameraHealth(camera.id),
-    refetchInterval: 2000,
+    enabled: !isDisabled,
+    refetchInterval: isDisabled ? false : 2000,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
   });
@@ -97,7 +99,8 @@ function CameraHealthRow({ camera }: { camera: Camera }) {
           <button
             type="button"
             onClick={handleReconnect}
-            disabled={reconnecting}
+            disabled={reconnecting || isDisabled}
+            title={isDisabled ? "Camera is disabled" : undefined}
             className="ui-btn ui-btn-compact"
           >
             {reconnecting ? "Reconnecting..." : "Reconnect"}

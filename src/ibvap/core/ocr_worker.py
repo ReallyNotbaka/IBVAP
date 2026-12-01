@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 ANPR_DISPLAY_CONFIDENCE = 0.55
+_VEHICLE_CLASSES = frozenset({"car", "truck", "bus", "motorcycle"})
 
 
 def _boxes_intersect(
@@ -29,6 +30,9 @@ def _match_vehicle_track(
     x1, y1, x2, y2 = det_bbox
     det_area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
     for track in tracks:
+        cls_name = getattr(track, "class_name", None)
+        if isinstance(cls_name, str) and cls_name not in _VEHICLE_CLASSES:
+            continue
         tx1, ty1, tx2, ty2 = track.bbox_norm
         ox = min(x2, tx2) - max(x1, tx1)
         oy = min(y2, ty2) - max(y1, ty1)

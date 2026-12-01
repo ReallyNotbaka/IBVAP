@@ -12,6 +12,8 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+_WHITE_HOT_LUT = np.array([((i / 255.0) ** 1.35) * 255 for i in range(256)], dtype=np.uint8)
+
 
 def _to_uint8_gray(image: np.ndarray) -> np.ndarray:
     arr = image if image.dtype == np.uint8 else np.clip(image, 0, 255).astype(np.uint8)
@@ -45,8 +47,7 @@ def apply_white_hot_flir(image: np.ndarray) -> np.ndarray:
     # (preallocated dst: identical output to dst=None; satisfies cv2 stubs)
     norm = cv2.normalize(gray, np.empty_like(gray), alpha=0, beta=255, norm_type=cv2.NORM_MINMAX)
     # Apply non-linear gamma curve to simulate radiometric temperature distribution
-    lookup_table = np.array([((i / 255.0) ** 1.35) * 255 for i in np.arange(0, 256)]).astype("uint8")
-    stretched = cv2.LUT(norm, lookup_table)
+    stretched = cv2.LUT(norm, _WHITE_HOT_LUT)
     # Subtle blur to emulate thermal diffusion / sensor point spread function
     blurred = cv2.GaussianBlur(stretched, (3, 3), 0)
     return cv2.cvtColor(blurred, cv2.COLOR_GRAY2BGR)

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { createCamera, finalizeUpload, uploadFootage } from "../lib/api";
+import { createCamera, deleteUpload, finalizeUpload, uploadFootage } from "../lib/api";
 import { UploadIcon, VideoIcon } from "../components/Icons";
 
 export function UseFootage() {
@@ -85,8 +85,10 @@ export function UseFootage() {
     setStatusKind("info");
     setStatus("Uploading footage...");
 
+    let uploadedId: string | null = null;
     try {
       const upload = await uploadFootage(file!, ctrl.signal);
+      uploadedId = upload.upload_id;
       setStatus("Finalizing footage...");
       const finalized = await finalizeUpload(upload.upload_id, ctrl.signal);
       setStatus("Configuring footage source...");
@@ -105,6 +107,9 @@ export function UseFootage() {
       await queryClient.invalidateQueries({ queryKey: ["cameras"] });
       navigate("/");
     } catch (error) {
+      if (uploadedId) {
+        void deleteUpload(uploadedId).catch(() => {});
+      }
       if (ctrl.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) {
         return;
       }

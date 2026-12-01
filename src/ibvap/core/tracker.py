@@ -254,9 +254,17 @@ def _sanitize_bbox(bbox: Any, class_name: str | None = None) -> tuple[float, flo
 class CentroidTracker:
     """Camera-scoped tracker - IDs reset on stream_epoch bump."""
 
-    def __init__(self, iou_threshold: float = 0.20, max_age: int = 30) -> None:
+    def __init__(
+        self,
+        iou_threshold: float = 0.20,
+        max_age: int = 30,
+        min_spawn_person: float = 0.50,
+        min_spawn_vehicle: float = 0.40,
+    ) -> None:
         self.iou_threshold = iou_threshold
         self.max_age = max_age
+        self.min_spawn_person = min_spawn_person
+        self.min_spawn_vehicle = min_spawn_vehicle
         self.tracks: dict[int, Track] = {}
         self._next_id = 1
         self.stream_epoch = 0
@@ -471,6 +479,7 @@ class CentroidTracker:
                     trk.class_name = det["class_name"]
                     trk.class_id = int(det["class_id"])
                 trk.confidence = max(trk.confidence, conf)
+                trk.synthetic = bool(det.get("synthetic", False))
                 trk.age = 0
                 trk.hits += 1
                 trk.last_seen = timestamp
@@ -496,7 +505,7 @@ class CentroidTracker:
             bbox = det["bbox_norm"]
             conf = float(det["confidence"])
             det_class = det.get("class_name")
-            min_spawn = 0.50 if det_class == "person" else 0.40
+            min_spawn = self.min_spawn_person if det_class == "person" else self.min_spawn_vehicle
             if conf < min_spawn:
                 continue
             # Suppress if this detection duplicates a newly spawned track in this frame
@@ -591,10 +600,14 @@ class CentroidTracker:
                     if trk_wins:
                         prev.identity = None
                         prev.identity_locked = False
+                        prev.match_history.clear()
+                        prev.last_bio_frame = -999
                         seen_entries[eid] = trk
                     else:
                         trk.identity = None
                         trk.identity_locked = False
+                        trk.match_history.clear()
+                        trk.last_bio_frame = -999
                 else:
                     seen_entries[eid] = trk
 

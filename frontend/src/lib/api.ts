@@ -381,6 +381,16 @@ export async function finalizeUpload(
   return (await r.json()) as { upload_id: string; filename: string; status: string; path: string };
 }
 
+export async function deleteUpload(uploadId: string): Promise<void> {
+  const r = await fetch(base(`/api/v1/uploads/${uploadId}`), {
+    method: "DELETE",
+    headers: authHeaders(),
+  });
+  if (!r.ok && r.status !== 404) {
+    throw new Error(await readErrorDetail(r, `delete upload ${r.status}`));
+  }
+}
+
 export async function analyzeUpload(
   uploadId: string,
   opts: { max_frames?: number; sample_stride?: number; face_stride?: number; enable_face?: boolean } = {},

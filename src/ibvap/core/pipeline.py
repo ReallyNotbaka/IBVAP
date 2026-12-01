@@ -139,6 +139,7 @@ class MiniPipeline:
         self.frames_skipped = 0
         # Cache key for the rule-engine zone mirror (rebuilt only on change).
         self._rule_zone_id: str | None = None
+        self._last_settings_loiter: float | None = None
 
     def _ensure_face_models(self) -> None:
         """Construct YuNet/SFace on first use. Reuses Zoo weights, no downloads."""
@@ -392,6 +393,14 @@ class MiniPipeline:
 
         # Single clock read per frame shared by tracker + all debounce logic.
         now_ts = time.time()
+        try:
+            from ibvap.core.dispatcher import get_settings
+
+            eff_conf = float(get_settings().detection_confidence_threshold)
+            self.tracker.min_spawn_person = min(0.50, eff_conf)
+            self.tracker.min_spawn_vehicle = min(0.40, eff_conf)
+        except Exception:
+            pass
         tracks, new_entries, terminated = self.tracker.update(det_dicts, timestamp=now_ts)
         self.last_tracks = tracks
         model_id = getattr(self, "model_id", "yolo26n")
@@ -523,6 +532,12 @@ class MiniPipeline:
 
                 settings_loiter_cd = max(1.0, float(get_settings().loiter_cooldown_seconds))
                 self.rule_engine.cooldown_seconds = settings_loiter_cd
+                if self._last_settings_loiter is None:
+                    if self.rule_engine.loiter_seconds == 10.0:
+                        self.rule_engine.loiter_seconds = settings_loiter_cd
+                elif settings_loiter_cd != self._last_settings_loiter:
+                    self.rule_engine.loiter_seconds = settings_loiter_cd
+                self._last_settings_loiter = settings_loiter_cd
             except Exception:
                 pass
 

@@ -58,7 +58,12 @@ def generate_military_sitrep(
 
     # Aggregates
     active_cameras = [c for c in cameras if c.get("observed_state") == "STREAMING"]
-    offline_cameras = [c for c in cameras if c.get("observed_state") in {"OFFLINE", "DISABLED"}]
+    offline_cameras = [
+        c
+        for c in cameras
+        if c.get("observed_state")
+        in {"OFFLINE", "DISABLED", "FAILED", "RECONNECTING", "UNREACHABLE", "AUTH_FAILED", "BLOCKED_BY_POLICY"}
+    ]
 
     total_tracks = 0
     intrusions: list[dict[str, Any]] = []
@@ -114,14 +119,20 @@ def generate_military_sitrep(
                     }
                 )
 
-        # Plates: attach to vehicle tracks on this camera or add if unmatched
+        # Plates: match vehicle track_id first, then fall back to first unassigned vehicle
         for plate in obs.get("plates", []):
             plate_text = plate.get("text")
             if plate_text:
-                unassigned = next((v for v in cam_vehicles if "plate" not in v), None)
-                if unassigned is not None:
-                    unassigned["plate"] = plate_text
-                    unassigned["confidence"] = plate.get("confidence", 0.0)
+                plate_tid = plate.get("track_id")
+                matched_veh = (
+                    next((v for v in cam_vehicles if v.get("track_id") == plate_tid and "plate" not in v), None)
+                    if plate_tid is not None
+                    else None
+                )
+                target_veh = matched_veh or next((v for v in cam_vehicles if "plate" not in v), None)
+                if target_veh is not None:
+                    target_veh["plate"] = plate_text
+                    target_veh["confidence"] = plate.get("confidence", 0.0)
                 else:
                     cam_vehicles.append(
                         {
