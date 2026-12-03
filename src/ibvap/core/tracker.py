@@ -9,10 +9,19 @@ from __future__ import annotations
 
 import math
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from ibvap.core.watchlist import ThreatLevel
+
+
+def _empty_trajectory() -> deque[Any]:
+    return deque(maxlen=64)
+
+
+def _empty_match_history() -> list[dict[str, Any]]:
+    return []
 
 
 @dataclass
@@ -26,18 +35,20 @@ class Track:
     hits: int = 1
     first_seen: float = 0.0
     last_seen: float = 0.0
-    trajectory: Any = field(default_factory=lambda: deque(maxlen=64))
+    trajectory: Any = field(default_factory=_empty_trajectory)
     identity: dict[str, Any] | None = None
     identity_locked: bool = False
-    match_history: list[dict[str, Any]] = field(default_factory=list)
+    match_history: list[dict[str, Any]] = field(default_factory=_empty_match_history)
     last_bio_frame: int = -999
     prev_bbox_norm: tuple[float, float, float, float] | None = None
     synthetic: bool = False  # True when the box was projected from a face (no YOLO body evidence)
     is_intrusion: bool = False
 
     def __post_init__(self) -> None:
-        if not isinstance(self.trajectory, deque) or getattr(self.trajectory, "maxlen", None) != 64:
-            self.trajectory = deque(self.trajectory, maxlen=64)
+        traj: Any = self.trajectory
+        traj_maxlen: Any = getattr(traj, "maxlen", None)
+        if not isinstance(traj, deque) or traj_maxlen != 64:
+            self.trajectory = deque(cast("Iterable[Any]", traj), maxlen=64)
 
     @property
     def center(self) -> tuple[float, float]:
@@ -47,14 +58,14 @@ class Track:
     @property
     def footpoint(self) -> tuple[float, float]:
         # bottom-center per spec 11 for person/vehicle zone logic
-        x1, y1, x2, y2 = self.bbox_norm
+        x1, _y1, x2, y2 = self.bbox_norm
         return ((x1 + x2) / 2.0, y2)
 
     @property
     def prev_footpoint(self) -> tuple[float, float] | None:
         if self.prev_bbox_norm is None:
             return None
-        x1, y1, x2, y2 = self.prev_bbox_norm
+        x1, _y1, x2, y2 = self.prev_bbox_norm
         return ((x1 + x2) / 2.0, y2)
 
     def record_biometric_match(
@@ -223,10 +234,13 @@ def _sanitize_bbox(bbox: Any, class_name: str | None = None) -> tuple[float, flo
     - Rejects degenerate boxes (width < 0.005 or height < 0.005).
     - Rejects unviable human aspect ratios for 'person' class.
     """
-    if not isinstance(bbox, (tuple, list)) or len(bbox) != 4:
+    if not isinstance(bbox, (tuple, list)):
+        return None
+    raw_coords = cast("tuple[Any, ...] | list[Any]", bbox)
+    if len(raw_coords) != 4:
         return None
     try:
-        x1, y1, x2, y2 = (float(v) for v in bbox)
+        x1, y1, x2, y2 = (float(v) for v in raw_coords)
     except (TypeError, ValueError):
         return None
 
@@ -568,10 +582,10 @@ class CentroidTracker:
                     prev = seen_entries[eid]
                     prev_active = prev.age == 0
                     curr_active = trk.age == 0
-                    prev_locked = getattr(prev, "identity_locked", False)
-                    curr_locked = getattr(trk, "identity_locked", False)
-                    prev_ident = getattr(prev, "identity", None) or {}
-                    curr_ident = getattr(trk, "identity", None) or {}
+                    prev_locked = prev.identity_locked
+                    curr_locked = trk.identity_locked
+                    prev_ident: dict[str, Any] = prev.identity or {}
+                    curr_ident: dict[str, Any] = trk.identity or {}
                     prev_crit = prev_ident.get("threat_level") == "CRITICAL"
                     curr_crit = curr_ident.get("threat_level") == "CRITICAL"
                     # prev may have been nulled by an earlier pair resolution (see below).

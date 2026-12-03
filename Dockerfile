@@ -37,7 +37,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgl1 \
     libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
-RUN useradd -m -u 10001 ibvap && mkdir -p /app/models /app/data/logs /app/data/frames /app/data/evidence /app/data/uploads /app/data/quarantine && chown -R ibvap:ibvap /app
+RUN useradd -m -u 10001 ibvap && mkdir -p /app/models /app/data/logs /app/data/frames /app/data/evidence /app/data/uploads /app/data/quarantine /app/data/paddlex_cache && chown -R ibvap:ibvap /app
 WORKDIR /app
 COPY --link --from=build /app/.venv /app/.venv
 COPY --link --from=build /app/src /app/src
@@ -46,6 +46,7 @@ COPY --link --from=build /app/alembic.ini /app/alembic.ini
 COPY --link --from=build /app/config /app/config
 COPY --link --from=frontend-build /frontend/dist /app/frontend/dist
 ENV PATH="/app/.venv/bin:$PATH" PYTHONPATH="/app/src" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ENV PADDLE_PDX_CACHE_HOME="/app/data/paddlex_cache" PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK="True" IBVAP_ANPR_MODELS_DIR="/app/models/ocr"
 USER ibvap
 EXPOSE 8000
 HEALTHCHECK --interval=10s --timeout=3s --retries=10 CMD python -c "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/v1/health', timeout=2).read() else 1)"

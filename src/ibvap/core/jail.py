@@ -163,3 +163,14 @@ def _safe_unlink_inside_jail(path_str: str) -> None:
         return
     with contextlib.suppress(OSError):
         Path(path_str).unlink()
+
+
+synthetic_allowed = _synthetic_allowed
+file_jail_roots = _file_jail_roots
+cached_jail_roots = _cached_jail_roots
+cached_writable_jail = _cached_writable_jail
+clean_file_path = _clean_file_path
+resolve_jailed_file = _resolve_jailed_file
+is_file_endpoint = _is_file_endpoint
+import_external_video_if_needed = _import_external_video_if_needed
+safe_unlink_inside_jail = _safe_unlink_inside_jail

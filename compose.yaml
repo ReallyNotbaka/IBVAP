@@ -49,6 +49,10 @@ services:
       IBVAP_DB__ALLOW_SQLITE_FALLBACK: ${IBVAP_DB__ALLOW_SQLITE_FALLBACK:-0}
       IBVAP_MEDIA__MEDIAMTX_API_URL: http://mediamtx:9997
       IBVAP_MEDIA__SITE_CIDR_ALLOWLIST: '["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","100.64.0.0/10"]'
+      IBVAP_ANPR_MODELS_DIR: /app/models/ocr
+      IBVAP_ANPR_OFFLINE: ${IBVAP_ANPR_OFFLINE:-0}
+      PADDLE_PDX_CACHE_HOME: /app/data/paddlex_cache
+      PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK: "True"
     volumes:
       - ./data:/app/data
       - ./models:/app/models:ro

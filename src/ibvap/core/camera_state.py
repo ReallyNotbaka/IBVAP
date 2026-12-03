@@ -159,6 +159,10 @@ class StateTransition:
     correlation_id: str
 
 
+def _empty_history() -> list[StateTransition]:
+    return []
+
+
 @dataclass
 class CameraStateMachine:
     camera_id: str
@@ -166,7 +170,7 @@ class CameraStateMachine:
     state: CameraState = CameraState.DRAFT
     stable_since: float | None = None  # monotonic
     retry_count: int = 0
-    history: list[StateTransition] = field(default_factory=list)
+    history: list[StateTransition] = field(default_factory=_empty_history)
     # retry tuning
     base_delay: float = 1.0
     max_delay: float = 60.0

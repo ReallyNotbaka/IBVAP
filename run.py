@@ -24,6 +24,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
+from typing import Any
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -126,9 +127,10 @@ def ensure_frontend_bundle(root: Path) -> bool:
 def detect_hardware() -> str:
     """Detect available GPU or fallback compute devices (cached: imports onnxruntime once)."""
     try:
-        import onnxruntime as ort
+        import onnxruntime as ort  # pyright: ignore[reportMissingTypeStubs]
 
-        providers = ort.get_available_providers()
+        ort_mod: Any = ort
+        providers: list[str] = [str(p) for p in ort_mod.get_available_providers()]
         if "DmlExecutionProvider" in providers:
             with contextlib.suppress(Exception):
                 out = subprocess.check_output(

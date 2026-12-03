@@ -9,6 +9,8 @@ Provides military-grade image processing enhancements:
 
 from __future__ import annotations
 
+from typing import overload
+
 import cv2
 import numpy as np
 
@@ -37,10 +39,25 @@ def _to_uint8_bgr(image: np.ndarray) -> np.ndarray:
     return arr.copy()
 
 
-def apply_white_hot_flir(image: np.ndarray) -> np.ndarray:
+def _is_valid_image(image: np.ndarray | None) -> bool:
+    return (
+        image is not None and image.size > 0 and len(image.shape) >= 2 and image.shape[0] >= 2 and image.shape[1] >= 2
+    )
+
+
+@overload
+def apply_white_hot_flir(image: np.ndarray) -> np.ndarray: ...
+@overload
+def apply_white_hot_flir(image: None) -> None: ...
+@overload
+def apply_white_hot_flir(image: np.ndarray | None) -> np.ndarray | None: ...
+
+
+def apply_white_hot_flir(image: np.ndarray | None) -> np.ndarray | None:
     """Simulate White-Hot Forward Looking Infrared (FLIR) thermal imaging."""
-    if image is None or image.size == 0 or len(image.shape) < 2 or image.shape[0] < 2 or image.shape[1] < 2:
+    if not _is_valid_image(image):
         return image
+    assert image is not None
     gray = _to_uint8_gray(image)
 
     # Contrast stretch with thermal curve emphasis
@@ -53,18 +70,36 @@ def apply_white_hot_flir(image: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(blurred, cv2.COLOR_GRAY2BGR)
 
 
-def apply_black_hot_flir(image: np.ndarray) -> np.ndarray:
+@overload
+def apply_black_hot_flir(image: np.ndarray) -> np.ndarray: ...
+@overload
+def apply_black_hot_flir(image: None) -> None: ...
+@overload
+def apply_black_hot_flir(image: np.ndarray | None) -> np.ndarray | None: ...
+
+
+def apply_black_hot_flir(image: np.ndarray | None) -> np.ndarray | None:
     """Simulate Black-Hot FLIR thermal imaging (inverted heat signature)."""
-    if image is None or image.size == 0 or len(image.shape) < 2 or image.shape[0] < 2 or image.shape[1] < 2:
+    if not _is_valid_image(image):
         return image
     white_hot = apply_white_hot_flir(image)
+    assert white_hot is not None
     return cv2.bitwise_not(white_hot)
 
 
-def apply_ironbow_flir(image: np.ndarray) -> np.ndarray:
+@overload
+def apply_ironbow_flir(image: np.ndarray) -> np.ndarray: ...
+@overload
+def apply_ironbow_flir(image: None) -> None: ...
+@overload
+def apply_ironbow_flir(image: np.ndarray | None) -> np.ndarray | None: ...
+
+
+def apply_ironbow_flir(image: np.ndarray | None) -> np.ndarray | None:
     """Simulate military Ironbow false-color thermal palette."""
-    if image is None or image.size == 0 or len(image.shape) < 2 or image.shape[0] < 2 or image.shape[1] < 2:
+    if not _is_valid_image(image):
         return image
+    assert image is not None
     gray = _to_uint8_gray(image)
 
     # Pre-process with CLAHE for local thermal contrast
@@ -74,10 +109,19 @@ def apply_ironbow_flir(image: np.ndarray) -> np.ndarray:
     return cv2.applyColorMap(enhanced, cv2.COLORMAP_INFERNO)
 
 
-def apply_tactical_defog(image: np.ndarray) -> np.ndarray:
+@overload
+def apply_tactical_defog(image: np.ndarray) -> np.ndarray: ...
+@overload
+def apply_tactical_defog(image: None) -> None: ...
+@overload
+def apply_tactical_defog(image: np.ndarray | None) -> np.ndarray | None: ...
+
+
+def apply_tactical_defog(image: np.ndarray | None) -> np.ndarray | None:
     """Apply tactical defog / haze penetration using LAB CLAHE and unsharp masking."""
-    if image is None or image.size == 0 or len(image.shape) < 2 or image.shape[0] < 2 or image.shape[1] < 2:
+    if not _is_valid_image(image):
         return image if image is None else image.copy()
+    assert image is not None
     bgr = _to_uint8_bgr(image)
     if bgr.ndim != 3 or bgr.shape[2] != 3:
         return bgr
@@ -100,10 +144,19 @@ def apply_tactical_defog(image: np.ndarray) -> np.ndarray:
     return np.clip(unsharp, 0, 255).astype(np.uint8)
 
 
-def process_tactical_filter(image: np.ndarray, mode: str) -> np.ndarray:
+@overload
+def process_tactical_filter(image: np.ndarray, mode: str) -> np.ndarray: ...
+@overload
+def process_tactical_filter(image: None, mode: str) -> None: ...
+@overload
+def process_tactical_filter(image: np.ndarray | None, mode: str) -> np.ndarray | None: ...
+
+
+def process_tactical_filter(image: np.ndarray | None, mode: str) -> np.ndarray | None:
     """Apply the specified tactical vision mode."""
-    if image is None or image.size == 0 or len(image.shape) < 2 or image.shape[0] < 2 or image.shape[1] < 2:
+    if not _is_valid_image(image):
         return image
+    assert image is not None
     mode_lower = mode.strip().lower()
     if mode_lower in {"white-hot", "white_hot", "w_hot"}:
         return apply_white_hot_flir(image)

@@ -9,15 +9,17 @@ export function AlertRail({ limit = 10 }: { limit?: number }) {
   const { data: rawEvents = [] } = useEvents({
     limit: limit <= 10 ? 25 : 50,
     exclude_types: NOISY_FOV_TYPES_LIST,
+    include_acknowledged: false,
   });
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [expandedCount, setExpandedCount] = useState(false);
 
   const events = rawEvents
-    .filter((ev) => !NOISY_FOV_TYPES.has((ev.event_type || "").toLowerCase()))
+    .filter((ev) => !ev.acknowledged && !NOISY_FOV_TYPES.has((ev.event_type || "").toLowerCase()))
     .filter((ev, idx, arr) => {
       if (idx === 0) return true;
       const prev = arr[idx - 1];
+      if (!prev) return true;
       return !(
         prev.event_type === ev.event_type &&
         prev.camera_id === ev.camera_id &&
@@ -97,7 +99,8 @@ export function AlertRail({ limit = 10 }: { limit?: number }) {
                 const type = ev.event_type.toLowerCase();
                 const isWatchlist = type.includes("watchlist") || type.includes("suspect");
                 const isIntrusion = type.includes("intrusion");
-                const isPriority = isWatchlist || isIntrusion;
+                const isNight = type.includes("night");
+                const isPriority = isWatchlist || isIntrusion || isNight;
 
                 return (
                   <div

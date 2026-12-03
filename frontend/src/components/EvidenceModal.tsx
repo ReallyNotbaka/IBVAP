@@ -9,8 +9,8 @@ export interface EvidenceModalProps {
   isOpen: boolean;
   onClose: () => void;
   event: EventItem | null;
-  cameraName?: string;
-  onInspectTarget?: (data: TargetInspectData) => void;
+  cameraName?: string | undefined;
+  onInspectTarget?: ((data: TargetInspectData) => void) | undefined;
 }
 
 export const EvidenceModal = memo(function EvidenceModal({

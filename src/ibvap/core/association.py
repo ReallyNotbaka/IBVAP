@@ -85,24 +85,26 @@ def linear_sum_assignment_numpy(cost_matrix: np.ndarray) -> tuple[np.ndarray, np
             p[marked_j] = i if prev_j == -1 else p[prev_j]
             marked_j = prev_j
 
-    row_ind = []
-    col_ind = []
+    row_ind: list[int] = []
+    col_ind: list[int] = []
     for j in range(n_cols):
         if p[j] != -1 and p[j] < n_rows:
             row_ind.append(p[j])
             col_ind.append(j)
 
     if transposed:
-        r, c = np.array(col_ind), np.array(row_ind)
+        r: np.ndarray = np.array(col_ind, dtype=np.intp)
+        c: np.ndarray = np.array(row_ind, dtype=np.intp)
         order = np.argsort(r)
         return r[order], c[order]
     else:
-        r, c = np.array(row_ind), np.array(col_ind)
+        r = np.array(row_ind, dtype=np.intp)
+        c = np.array(col_ind, dtype=np.intp)
         order = np.argsort(r)
         return r[order], c[order]
 
 
-def _box_iou(
+def box_iou(
     a: tuple[float, float, float, float],
     b: tuple[float, float, float, float],
 ) -> float:
@@ -115,6 +117,9 @@ def _box_iou(
     inter = iw * ih
     union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
     return inter / union if union > 0.0 else 0.0
+
+
+_box_iou = box_iou
 
 
 def project_person_box_from_face(
@@ -261,8 +266,10 @@ def associate_faces_to_tracks(
     assignments: dict[int, dict[str, Any]] = {}
 
     for r, c in zip(rows, cols, strict=True):
-        if cost_matrix[r, c] <= max_cost:
-            trk_id = person_tracks[r].track_id
-            assignments[trk_id] = valid_faces[c]
+        r_idx = int(r)
+        c_idx = int(c)
+        if cost_matrix[r_idx, c_idx] <= max_cost:
+            trk_id = person_tracks[r_idx].track_id
+            assignments[trk_id] = valid_faces[c_idx]
 
     return assignments

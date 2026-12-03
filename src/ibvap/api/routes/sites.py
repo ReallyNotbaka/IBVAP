@@ -14,6 +14,7 @@ from ibvap.api.auth import require_api_token
 router = APIRouter(prefix="/api/v1/sites", tags=["sites"])
 
 _SITES: dict[str, dict[str, Any]] = {}
+SITES = _SITES
 
 
 class SiteCreate(BaseModel):

@@ -52,7 +52,7 @@ const CockpitTile = memo(function CockpitTile({
   fencePoints: [number, number][];
   showFence: boolean;
   fenceDrawing: boolean;
-  onInspectTarget?: (target: TargetInspectData) => void;
+  onInspectTarget?: ((target: TargetInspectData) => void) | undefined;
   onSoloToggle: (id: string) => void;
   onSelectCamera: (id: string) => void;
   onFencePoint: (cameraId: string, point: [number, number]) => void;
@@ -209,7 +209,7 @@ export const Cockpit = memo(function Cockpit({
       if (current.length >= 32) return previous;
       if (current.length > 0) {
         const last = current[current.length - 1];
-        if (Math.hypot(point[0] - last[0], point[1] - last[1]) < 0.015) {
+        if (last && Math.hypot(point[0] - last[0], point[1] - last[1]) < 0.015) {
           return previous;
         }
       }

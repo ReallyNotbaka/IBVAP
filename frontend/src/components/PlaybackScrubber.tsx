@@ -3,13 +3,13 @@ import type { PlaybackState } from "../lib/api";
 
 export interface PlaybackScrubberProps {
   isFootage: boolean;
-  playback?: PlaybackState;
+  playback?: PlaybackState | undefined;
   transportBusy: boolean;
-  seekError?: string | null;
+  seekError?: string | null | undefined;
   onTransport: (action: "pause" | "resume" | "restart" | "stop") => Promise<void>;
-  onSeek?: (positionSeconds: number) => Promise<void>;
-  onReconnect?: () => Promise<void>;
-  onDisable?: () => Promise<void>;
+  onSeek?: ((positionSeconds: number) => Promise<void>) | undefined;
+  onReconnect?: (() => Promise<void>) | undefined;
+  onDisable?: (() => Promise<void>) | undefined;
 }
 
 const SEEK_COMMIT_DEBOUNCE_MS = 250;

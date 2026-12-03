@@ -38,7 +38,7 @@ UPLOAD_RETENTION_SECONDS = 24 * 60 * 60
 UPLOAD_ROOTS = (Path("data/uploads"), Path("data/quarantine"))
 UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1MB streaming chunks (no unbounded read)
 _CLEANUP_THROTTLE_SECONDS = 60.0
-_LAST_CLEANUP: float = 0.0
+_last_cleanup: float = 0.0
 
 
 def _remove_path(path_value: object) -> None:
@@ -79,11 +79,11 @@ class UploadCreateResponse(BaseModel):
 
 @router.post("", response_model=UploadCreateResponse)
 async def create_upload(file: UploadFile = File(...), _auth: bool = Depends(require_api_token)) -> UploadCreateResponse:  # noqa: B008
-    global _LAST_CLEANUP
+    global _last_cleanup
     now = time.time()
     # Throttle expiry scans: full dir stat sweep at most once per minute.
-    if now - _LAST_CLEANUP >= _CLEANUP_THROTTLE_SECONDS:
-        _LAST_CLEANUP = now
+    if now - _last_cleanup >= _CLEANUP_THROTTLE_SECONDS:
+        _last_cleanup = now
         await asyncio.to_thread(cleanup_expired_uploads, now)
     if not file.filename:
         raise HTTPException(status_code=400, detail="Filename required")
@@ -196,6 +196,7 @@ def probe_quarantined_video(path: Path) -> None:
         raise
     except OSError as e:
         raise HTTPException(status_code=422, detail="Unreadable file") from e
+    container: Any = None
     try:
         container = av.open(str(path))
     except Exception as e:
@@ -215,8 +216,8 @@ def probe_quarantined_video(path: Path) -> None:
     except Exception as e:
         raise HTTPException(status_code=422, detail="Undecodable media container") from e
     finally:
-        if container is not None:
-            with contextlib.suppress(Exception):
+        with contextlib.suppress(Exception):
+            if container is not None:
                 container.close()
 
 

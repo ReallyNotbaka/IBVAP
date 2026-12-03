@@ -16,7 +16,7 @@ from ibvap.core.homography import (
     set_camera_projector,
 )
 from ibvap.core.sitrep import MilitarySitrep, generate_military_sitrep
-from ibvap.services.stream_worker import _CAMERAS, _OBSERVATIONS
+from ibvap.services.stream_worker import CAMERAS, OBSERVATIONS
 
 router = APIRouter(prefix="/api/v1/tactical", tags=["tactical"])
 
@@ -54,8 +54,8 @@ class RadarResponse(BaseModel):
 @router.get("/radar", response_model=RadarResponse)
 async def get_tactical_radar() -> RadarResponse:
     """Get real-time 2D Bird's-Eye-View (BEV) radar blips projected from active cameras."""
-    cameras_list = list(_CAMERAS.values())
-    blips = compute_radar_blips(cameras_list, _OBSERVATIONS)
+    cameras_list = list(CAMERAS.values())
+    blips = compute_radar_blips(cameras_list, OBSERVATIONS)
 
     camera_sectors: list[dict[str, Any]] = []
     for idx, cam in enumerate(cameras_list):
@@ -84,7 +84,7 @@ async def get_tactical_radar() -> RadarResponse:
 @router.post("/radar/calibrate", response_model=dict[str, Any])
 async def calibrate_radar(req: RadarCalibrationRequest, _auth: bool = Depends(require_api_token)) -> dict[str, Any]:
     """Calibrate planar homography projection for a camera using 4 ground correspondences."""
-    if req.camera_id not in _CAMERAS:
+    if req.camera_id not in CAMERAS:
         raise HTTPException(status_code=404, detail={"code": "camera_not_found", "message": "Camera not found"})
 
     try:
@@ -103,10 +103,10 @@ async def calibrate_radar(req: RadarCalibrationRequest, _auth: bool = Depends(re
 @router.get("/sitrep", response_model=MilitarySitrep)
 async def get_military_sitrep() -> MilitarySitrep:
     """Generate standardized military intelligence situation report (SITREP) in STANAG format."""
-    cameras_list = list(_CAMERAS.values())
+    cameras_list = list(CAMERAS.values())
     return generate_military_sitrep(
         cameras=cameras_list,
-        observations_map=_OBSERVATIONS,
+        observations_map=OBSERVATIONS,
         unit_name="IBVAP FORWARD BORDER SECTOR 01",
     )
 
@@ -114,9 +114,9 @@ async def get_military_sitrep() -> MilitarySitrep:
 @router.get("/dossiers", response_model=list[SubjectDossier])
 async def list_target_dossiers() -> list[SubjectDossier]:
     """List cross-camera target handover dossiers with multi-camera timelines."""
-    cameras_list = list(_CAMERAS.values())
+    cameras_list = list(CAMERAS.values())
     engine = get_handover_engine()
-    return engine.update_observations(cameras_list, _OBSERVATIONS)
+    return engine.update_observations(cameras_list, OBSERVATIONS)
 
 
 @router.get("/dossiers/{dossier_id}", response_model=SubjectDossier)

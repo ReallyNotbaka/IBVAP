@@ -7,7 +7,7 @@ import logging
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 # Sensitive keys that must never appear in logs
 _REDACT_KEYS = {
@@ -25,14 +25,18 @@ _REDACT_KEYS = {
 def _redact(obj: Any) -> Any:
     if isinstance(obj, dict):
         out: dict[str, Any] = {}
-        for k, v in obj.items():
-            if k.lower() in _REDACT_KEYS or "password" in k.lower() or "secret" in k.lower():
-                out[k] = "***REDACTED***"
+        obj_dict = cast("dict[Any, Any]", obj)
+        for k, v in obj_dict.items():
+            k_str = str(k)
+            k_lower = k_str.lower()
+            if k_lower in _REDACT_KEYS or "password" in k_lower or "secret" in k_lower:
+                out[k_str] = "***REDACTED***"
             else:
-                out[k] = _redact(v)
+                out[k_str] = _redact(v)
         return out
     if isinstance(obj, list):
-        return [_redact(x) for x in obj]
+        obj_list = cast("list[Any]", obj)
+        return [_redact(x) for x in obj_list]
     return obj
 
 

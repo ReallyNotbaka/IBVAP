@@ -124,7 +124,7 @@ def load_settings() -> SystemSettings:
     if SETTINGS_PATH.exists():
         try:
             data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
-            _CURRENT_SETTINGS = SystemSettings(
+            _CURRENT_SETTINGS = SystemSettings(  # pyright: ignore[reportConstantRedefinition]
                 c2_webhook_url=data.get("c2_webhook_url"),
                 c2_webhook_enabled=bool(data.get("c2_webhook_enabled", False)),
                 c2_min_severity=data.get("c2_min_severity", "HIGH"),
@@ -140,7 +140,7 @@ def load_settings() -> SystemSettings:
 def save_settings(new_settings: SystemSettings) -> None:
     """Persist settings to data/settings.json."""
     global _CURRENT_SETTINGS
-    _CURRENT_SETTINGS = new_settings
+    _CURRENT_SETTINGS = new_settings  # pyright: ignore[reportConstantRedefinition]
     try:
         SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
         SETTINGS_PATH.write_text(json.dumps(asdict(new_settings), indent=2), encoding="utf-8")
@@ -153,22 +153,42 @@ def get_settings() -> SystemSettings:
     return _CURRENT_SETTINGS
 
 
-async def dispatch_c2_webhook(event: dict[str, Any], base_url: str = "") -> bool:
-    """Send alert payload to configured C2 webhook."""
+def classify_c2_delivery_target(event: dict[str, Any]) -> tuple[bool, str]:
+    """Classify event severity against C2 webhook settings.
+
+    Returns ``(should_send, label)`` where ``label`` is ``"disabled"``,
+    ``"filtered"``, or the resolved severity (``"CRITICAL"|"HIGH"|"MEDIUM"``).
+    """
     settings = get_settings()
     if not settings.c2_webhook_enabled or not settings.c2_webhook_url:
-        return False
+        return False, "disabled"
 
     etype = str(event.get("event_type", "")).lower()
     is_critical = "watchlist" in etype or "suspect" in etype
-    is_high = "intrusion" in etype or "line" in etype
+    is_high = (
+        "intrusion" in etype
+        or "line" in etype
+        or "night" in etype
+        or "loiter" in etype
+        or "suspicious" in etype
+        or "stopped_vehicle" in etype
+    )
 
     if settings.c2_min_severity == "CRITICAL" and not is_critical:
-        return False
+        return False, "filtered"
     if settings.c2_min_severity == "HIGH" and not (is_critical or is_high):
-        return False
+        return False, "filtered"
 
     severity = "CRITICAL" if is_critical else ("HIGH" if is_high else "MEDIUM")
+    return True, severity
+
+
+async def dispatch_c2_webhook(event: dict[str, Any], base_url: str = "") -> bool:
+    """Send alert payload to configured C2 webhook."""
+    settings = get_settings()
+    should_send, severity = classify_c2_delivery_target(event)
+    if not should_send or not settings.c2_webhook_url:
+        return False
 
     snap_url = event.get("snapshot_url")
     crop_url = event.get("crop_url")

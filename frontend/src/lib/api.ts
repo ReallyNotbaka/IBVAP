@@ -179,7 +179,15 @@ export type CameraObservations = {
   }>;
   plates?: Array<{ text: string; confidence: number; track_id?: number | null }>;
   plate_detections?: Array<{ bbox_norm: [number, number, number, number]; confidence: number; vehicle_class: string; track_id?: number; text?: string }>;
-  night?: { is_night: boolean; illumination_score: number; motion_area: number; confidence: number; limitation: string };
+  night?: {
+    is_night: boolean;
+    illumination_score: number;
+    motion_area: number;
+    motion_persistence?: number;
+    camera_motion?: number;
+    confidence: number;
+    limitation: string;
+  };
 };
 
 export type SystemTelemetry = {
@@ -263,7 +271,7 @@ export async function testCamera(payload: {
     method: "POST",
     headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(bodyPayload),
-    signal,
+    ...(signal ? { signal } : {}),
   });
   if (!r.ok) throw new Error(await readErrorDetail(r, `test ${r.status}`));
   const j = (await r.json()) as TestResult;
@@ -289,7 +297,7 @@ export async function createCamera(payload: {
     method: "POST",
     headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(bodyPayload),
-    signal,
+    ...(signal ? { signal } : {}),
   });
   if (!r.ok) throw new Error(await readErrorDetail(r, `create ${r.status}`));
   return (await r.json()) as Camera;
@@ -321,10 +329,24 @@ export type EventItem = {
   dedup_key?: string;
   snapshot_url?: string;
   crop_url?: string;
+  acknowledged?: boolean;
+  acknowledged_at?: number;
+  acknowledged_by?: string;
+  ack_note?: string;
+  alert_state?: string;
 };
 
 export async function fetchEvents(
-  opts: { limit?: number; tab?: string; camera_id?: string; event_type?: string; exclude_types?: string[] } | number = 50,
+  opts:
+    | {
+        limit?: number;
+        tab?: string;
+        camera_id?: string;
+        event_type?: string;
+        exclude_types?: string[];
+        include_acknowledged?: boolean;
+      }
+    | number = 50,
 ): Promise<EventItem[]> {
   const params = new URLSearchParams();
   if (typeof opts === "number") {
@@ -336,6 +358,9 @@ export async function fetchEvents(
     if (opts.event_type) params.set("event_type", opts.event_type);
     if (opts.exclude_types && opts.exclude_types.length > 0) {
       params.set("exclude_types", opts.exclude_types.join(","));
+    }
+    if (opts.include_acknowledged === false) {
+      params.set("include_acknowledged", "false");
     }
   }
   const r = await fetch(base(`/api/v1/events?${params.toString()}`));
@@ -352,6 +377,23 @@ export async function clearEvents(): Promise<{ status: string; deleted_count: nu
   return await r.json();
 }
 
+export async function acknowledgeEvents(
+  eventIds: string[],
+  options: { actor?: string; note?: string } = {},
+): Promise<{ status: string; acknowledged_ids: string[]; count: number }> {
+  const r = await fetch(base("/api/v1/events/acknowledge"), {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      event_ids: eventIds,
+      actor: options.actor ?? "operator",
+      note: options.note ?? "",
+    }),
+  });
+  if (!r.ok) throw new Error(await readErrorDetail(r, `acknowledge events ${r.status}`));
+  return (await r.json()) as { status: string; acknowledged_ids: string[]; count: number };
+}
+
 export async function uploadFootage(
   file: File,
   signal?: AbortSignal,
@@ -362,7 +404,7 @@ export async function uploadFootage(
     method: "POST",
     headers: authHeaders(),
     body: form,
-    signal,
+    ...(signal ? { signal } : {}),
   });
   if (!r.ok) throw new Error(await readErrorDetail(r, `upload ${r.status}`));
   return (await r.json()) as { upload_id: string; filename: string; size: number; sha256: string; status: string };
@@ -375,7 +417,7 @@ export async function finalizeUpload(
   const r = await fetch(base(`/api/v1/uploads/${uploadId}/finalize`), {
     method: "POST",
     headers: authHeaders(),
-    signal,
+    ...(signal ? { signal } : {}),
   });
   if (!r.ok) throw new Error(await readErrorDetail(r, `finalize ${r.status}`));
   return (await r.json()) as { upload_id: string; filename: string; status: string; path: string };
@@ -559,7 +601,16 @@ export function useCameras(enabled = true) {
 }
 
 export function useEvents(
-  opts: { limit?: number; tab?: string; camera_id?: string; event_type?: string; exclude_types?: string[] } | number = 50,
+  opts:
+    | {
+        limit?: number;
+        tab?: string;
+        camera_id?: string;
+        event_type?: string;
+        exclude_types?: string[];
+        include_acknowledged?: boolean;
+      }
+    | number = 50,
   enabled = true,
 ) {
   const normalized = typeof opts === "number" ? { limit: opts } : opts;
@@ -568,8 +619,9 @@ export function useEvents(
   const cameraId = normalized.camera_id ?? "";
   const eventType = normalized.event_type ?? "";
   const excludeKey = normalized.exclude_types?.length ? normalized.exclude_types.join(",") : "";
+  const includeAck = normalized.include_acknowledged !== false;
   return useQuery({
-    queryKey: ["events", limit, tab, cameraId, eventType, excludeKey],
+    queryKey: ["events", limit, tab, cameraId, eventType, excludeKey, includeAck],
     queryFn: () => fetchEvents(normalized),
     refetchInterval: limit > 50 ? 4000 : 2500,
     staleTime: 2000,
@@ -628,9 +680,9 @@ export async function enrollPlateTarget(data: {
 }
 
 export async function fetchPlateSightings(params?: {
-  plate?: string;
-  camera_id?: string;
-  limit?: number;
+  plate?: string | undefined;
+  camera_id?: string | undefined;
+  limit?: number | undefined;
 }): Promise<PlateSighting[]> {
   const q = new URLSearchParams();
   if (params?.plate) q.set("plate", params.plate);
@@ -642,6 +694,34 @@ export async function fetchPlateSightings(params?: {
   // Uniform Task 5 envelope {items, total, limit, offset}; accept bare list too.
   if (Array.isArray(data)) return data;
   return Array.isArray(data?.items) ? data.items : [];
+}
+
+export function usePlateSightings(
+  params?: {
+    plate?: string | undefined;
+    camera_id?: string | undefined;
+    limit?: number | undefined;
+  },
+  enabled = true,
+) {
+  const plate = params?.plate ?? "";
+  const cameraId = params?.camera_id ?? "";
+  const limit = params?.limit ?? 100;
+  return useQuery({
+    queryKey: ["anpr-sightings", plate, cameraId, limit],
+    queryFn: () =>
+      fetchPlateSightings({
+        ...(plate ? { plate } : {}),
+        ...(cameraId ? { camera_id: cameraId } : {}),
+        limit,
+      }),
+    refetchInterval: 4000,
+    staleTime: 2500,
+    refetchOnWindowFocus: false,
+    refetchIntervalInBackground: false,
+    retry: 1,
+    enabled,
+  });
 }
 
 export async function deleteSuspect(id: string): Promise<void> {

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -45,10 +45,10 @@ class DBConfig(BaseModel):
     def validate_url(cls, v: str) -> str:
         valid_prefixes = ("postgresql+asyncpg://", "sqlite+aiosqlite://", "sqlite://", "postgresql://")
         if not any(v.startswith(prefix) for prefix in valid_prefixes):
-            from ibvap.db import _redact_url
+            from ibvap.db import redact_url
 
             try:
-                safe_url = _redact_url(v)
+                safe_url = redact_url(v)
             except Exception:
                 safe_url = "<invalid-url>"
             raise ValueError(f"Database URL must start with one of {valid_prefixes}, got: {safe_url}")
@@ -92,5 +92,5 @@ class Settings(BaseSettings):
                 "Configuration file not found; using built-in defaults.", extra={"config_path": str(path)}
             )
             return cls()
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data: Any = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         return cls.model_validate(data)

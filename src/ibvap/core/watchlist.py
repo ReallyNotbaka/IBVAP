@@ -20,6 +20,7 @@ import uuid
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -55,6 +56,10 @@ class MatchResult:
     notes: str = ""
 
 
+def _empty_gallery() -> list[np.ndarray]:
+    return []
+
+
 @dataclass
 class WatchlistEntry:
     id: str
@@ -62,7 +67,7 @@ class WatchlistEntry:
     threat_level: ThreatLevel = ThreatLevel.HIGH
     notes: str = ""
     created_at: float = field(default_factory=time.time)
-    gallery: list[np.ndarray] = field(default_factory=list)  # (128,) SFace embedding vectors
+    gallery: list[np.ndarray] = field(default_factory=_empty_gallery)  # (128,) SFace embedding vectors
     thumbnail_b64: str = ""
     sight_count: int = 0
     last_sighted: float | None = None
@@ -93,7 +98,7 @@ class WatchlistEntry:
         self._cached_matrix = None
 
 
-def is_valid_exemplar(arr: np.ndarray) -> bool:
+def is_valid_exemplar(arr: np.ndarray | None) -> bool:
     """True if 128-d float array has non-trivial variance (not all zeros or corrupt)."""
     if arr is None:
         return False
@@ -252,7 +257,7 @@ class WatchlistStore:
         # saves cannot interleave tmp-write/replace and resurrect stale counts.
         with self._lock:
             entries_snapshot = list(self._entries.values())
-            serialized = []
+            serialized: list[dict[str, Any]] = []
             for e in entries_snapshot:
                 b64_gallery = [
                     base64.b64encode(np.asarray(v, dtype=np.float32).tobytes()).decode("ascii") for v in e.gallery
@@ -450,14 +455,14 @@ class WatchlistStore:
 
 
 # Global singleton instance for application runtime
-_GLOBAL_WATCHLIST_STORE: WatchlistStore | None = None
+_global_watchlist_store: WatchlistStore | None = None
 _WATCHLIST_LOCK = threading.Lock()
 
 
 def get_watchlist_store() -> WatchlistStore:
-    global _GLOBAL_WATCHLIST_STORE
-    if _GLOBAL_WATCHLIST_STORE is None:
+    global _global_watchlist_store
+    if _global_watchlist_store is None:
         with _WATCHLIST_LOCK:
-            if _GLOBAL_WATCHLIST_STORE is None:
-                _GLOBAL_WATCHLIST_STORE = WatchlistStore()
-    return _GLOBAL_WATCHLIST_STORE
+            if _global_watchlist_store is None:
+                _global_watchlist_store = WatchlistStore()
+    return _global_watchlist_store

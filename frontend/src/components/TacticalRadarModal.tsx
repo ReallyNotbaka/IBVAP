@@ -7,7 +7,7 @@ import { ModalShell } from "./ui/ModalShell";
 export interface TacticalRadarModalProps {
   isOpen: boolean;
   onClose: () => void;
-  initialCameraId?: string;
+  initialCameraId?: string | undefined;
 }
 
 export const TacticalRadarModal = memo(function TacticalRadarModal({

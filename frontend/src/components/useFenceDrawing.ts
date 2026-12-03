@@ -27,8 +27,11 @@ export function isPointInPolygon(
   let inside = false;
   const n = poly.length;
   for (let i = 0, j = n - 1; i < n; j = i++) {
-    const [xi, yi] = poly[i];
-    const [xj, yj] = poly[j];
+    const pi = poly[i];
+    const pj = poly[j];
+    if (!pi || !pj) continue;
+    const [xi, yi] = pi;
+    const [xj, yj] = pj;
     const intersect =
       yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
     if (intersect) inside = !inside;
@@ -42,10 +45,10 @@ export function useFenceDrawing({
   onFencePoint,
   onRemoveFencePoint,
 }: {
-  fencePoints?: [number, number][];
-  fenceDrawing?: boolean;
-  onFencePoint?: (point: [number, number]) => void;
-  onRemoveFencePoint?: (index: number) => void;
+  fencePoints?: [number, number][] | undefined;
+  fenceDrawing?: boolean | undefined;
+  onFencePoint?: ((point: [number, number]) => void) | undefined;
+  onRemoveFencePoint?: ((index: number) => void) | undefined;
 }) {
   const [hoverCoords, setHoverCoords] = useState<[number, number] | null>(null);
   const lastClickRef = useRef<{ time: number; x: number; y: number } | null>(null);

@@ -20,6 +20,7 @@ from urllib.parse import urlparse, urlunparse
 
 import av
 import cv2
+import numpy as np
 
 from ibvap.core.credentials import build_authenticated_url
 from ibvap.core.ssrf import DEFAULT_POLICY, SSRFPolicy, pin_stream_url
@@ -143,9 +144,13 @@ def probe_url(
                     "Camera authentication failed (check username and password)", code="auth_failed"
                 ) from e
             # Only retry transient I/O / socket busy errors on phone streams
+            av_mod: Any = av
+            av_error: Any = getattr(av_mod, "error", None)
+            invalid_data_err = getattr(av_error, "InvalidDataError", ConnectionResetError)
+            eof_err = getattr(av_error, "EOFError", ConnectionResetError)
             if attempt < max_open_attempts - 1 and isinstance(
                 e,
-                (av.error.InvalidDataError, av.error.EOFError, ConnectionResetError),  # pyright: ignore[reportAttributeAccessIssue]
+                (invalid_data_err, eof_err, ConnectionResetError),
             ):
                 time.sleep(0.4)
                 continue
@@ -212,12 +217,12 @@ def probe_url(
             for frame in packet.decode():
                 t0 = time.monotonic()
                 preview_b64: str | None = None
-                arr: Any = None
+                arr: np.ndarray | None = None
                 try:
-                    arr = frame.to_ndarray(format="rgb24")
+                    arr = np.asarray(frame.to_ndarray(format="rgb24"))
                     h = hashlib.sha256(arr[::16, ::16].tobytes()[:4096]).hexdigest()[:16]
                     if not frames:
-                        bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+                        bgr: np.ndarray = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
                         if bgr.shape[1] > 640:
                             scale = 640.0 / bgr.shape[1]
                             bgr = cv2.resize(bgr, (640, max(1, int(bgr.shape[0] * scale))))

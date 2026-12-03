@@ -13,7 +13,7 @@ import { ModalShell } from "./ui/ModalShell";
 export interface RadarCalibrationModalProps {
   isOpen: boolean;
   onClose: () => void;
-  initialCameraId?: string;
+  initialCameraId?: string | undefined;
 }
 
 // Preset Ground Configurations [Width (m), Depth (m), Near Distance (m)]
@@ -45,7 +45,7 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
     if (cameras.length > 0) {
       setSelectedCameraId((prev) => {
         if (prev && cameras.some((c) => c.id === prev)) return prev;
-        return initialCameraId || cameras[0].id;
+        return initialCameraId || cameras[0]?.id || "";
       });
     }
   }, [cameras, initialCameraId]);
@@ -228,7 +228,7 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
               <span>Interactive Camera Viewport</span>
               <span className="text-[var(--ok)] font-semibold">
                 {activePointIdx !== null
-                  ? `Click to reposition ${pointLabels[activePointIdx].label}`
+                  ? `Click to reposition ${pointLabels[activePointIdx]?.label ?? `P${activePointIdx + 1}`}`
                   : "Click video or handles to adjust calibration polygon"}
               </span>
             </div>
@@ -282,28 +282,35 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
                     />
                   )}
 
-                  {points.length === 4 && (
-                    <>
-                      <line
-                        x1={points[0][0] * 100}
-                        y1={points[0][1] * 100}
-                        x2={points[3][0] * 100}
-                        y2={points[3][1] * 100}
-                        stroke="rgba(110, 168, 255, 0.7)"
-                        strokeWidth="1.5"
-                        vectorEffect="non-scaling-stroke"
-                      />
-                      <line
-                        x1={points[1][0] * 100}
-                        y1={points[1][1] * 100}
-                        x2={points[2][0] * 100}
-                        y2={points[2][1] * 100}
-                        stroke="rgba(242, 167, 75, 0.7)"
-                        strokeWidth="1.5"
-                        vectorEffect="non-scaling-stroke"
-                      />
-                    </>
-                  )}
+                  {(() => {
+                    const p0 = points[0];
+                    const p1 = points[1];
+                    const p2 = points[2];
+                    const p3 = points[3];
+                    if (points.length !== 4 || !p0 || !p1 || !p2 || !p3) return null;
+                    return (
+                      <>
+                        <line
+                          x1={p0[0] * 100}
+                          y1={p0[1] * 100}
+                          x2={p3[0] * 100}
+                          y2={p3[1] * 100}
+                          stroke="rgba(110, 168, 255, 0.7)"
+                          strokeWidth="1.5"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                        <line
+                          x1={p1[0] * 100}
+                          y1={p1[1] * 100}
+                          x2={p2[0] * 100}
+                          y2={p2[1] * 100}
+                          stroke="rgba(242, 167, 75, 0.7)"
+                          strokeWidth="1.5"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      </>
+                    );
+                  })()}
                 </svg>
 
                 {/* Draggable Point Markers */}

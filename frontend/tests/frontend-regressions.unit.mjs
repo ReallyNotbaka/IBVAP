@@ -4,7 +4,7 @@ import { describe, it, afterEach } from "node:test";
 import assert from "node:assert/strict";
 
 import { isAudioMuted, setAudioMuted, playTacticalAlert } from "../src/lib/audio.ts";
-import { testCamera, uploadFootage, finalizeUpload } from "../src/lib/api.ts";
+import { testCamera, uploadFootage, finalizeUpload, acknowledgeEvents, fetchPlateSightings } from "../src/lib/api.ts";
 
 const TOKEN_KEY = "__IBVAP_API_TOKEN__";
 const realWindow = globalThis.window;
@@ -135,5 +135,65 @@ describe("api AbortSignal and error normalization", () => {
       finalizeUpload("u-pending"),
       /Upload must be finalized before analysis/,
     );
+  });
+
+  it("sends X-API-Token and JSON body for acknowledgeEvents", async () => {
+    globalThis[TOKEN_KEY] = "ack-tok";
+    let capturedUrl = "";
+    let capturedInit = null;
+    globalThis.fetch = async (url, init) => {
+      capturedUrl = String(url);
+      capturedInit = init;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ status: "acknowledged", acknowledged_ids: ["e-1", "e-2"], count: 2 }),
+      };
+    };
+
+    const res = await acknowledgeEvents(["e-1", "e-2"], { actor: "sentry-alpha", note: "verified" });
+    assert.equal(res.count, 2);
+    assert.ok(capturedUrl.endsWith("/api/v1/events/acknowledge"));
+    assert.equal(capturedInit.method, "POST");
+    assert.equal(capturedInit.headers["X-API-Token"], "ack-tok");
+    assert.deepEqual(JSON.parse(capturedInit.body), {
+      event_ids: ["e-1", "e-2"],
+      actor: "sentry-alpha",
+      note: "verified",
+    });
+  });
+
+  it("queries ANPR plate sightings endpoint with plate and camera filters", async () => {
+    let capturedUrl = "";
+    globalThis.fetch = async (url) => {
+      capturedUrl = String(url);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          items: [
+            {
+              id: "s-1",
+              camera_id: "cam-gate",
+              plate_text: "DL01AB1234",
+              confidence: 0.94,
+              vehicle_class: "car",
+              timestamp: 1700000000,
+              sight_count: 3,
+            },
+          ],
+          total: 1,
+          limit: 50,
+          offset: 0,
+        }),
+      };
+    };
+
+    const items = await fetchPlateSightings({ plate: "DL01", camera_id: "cam-gate", limit: 50 });
+    assert.equal(items.length, 1);
+    assert.equal(items[0].plate_text, "DL01AB1234");
+    assert.ok(capturedUrl.includes("/api/v1/anpr/sightings?"));
+    assert.ok(capturedUrl.includes("plate=DL01"));
+    assert.ok(capturedUrl.includes("camera_id=cam-gate"));
   });
 });

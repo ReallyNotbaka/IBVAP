@@ -1,5 +1,15 @@
 import { useState, useMemo } from "react";
-import { useEvents, clearEvents, useCameras, type EventItem, base } from "../lib/api";
+import {
+  useEvents,
+  clearEvents,
+  acknowledgeEvents,
+  useCameras,
+  usePlateSightings,
+  enrollPlateTarget,
+  type EventItem,
+  type PlateSighting,
+  base,
+} from "../lib/api";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   BellIcon,
@@ -16,7 +26,7 @@ import { EvidenceModal } from "../components/EvidenceModal";
 import { SettingsModal } from "../components/SettingsModal";
 import { PageHeader } from "../components/ui/PageHeader";
 
-type AlertTab = "all" | "watchlist" | "intrusions" | "exits" | "system";
+type AlertTab = "all" | "watchlist" | "intrusions" | "exits" | "anpr" | "system";
 
 const NOISY_FOV_TYPES_LIST = ["target_entered", "target_exited", "target_lost"];
 const NOISY_FOV_TYPES = new Set(NOISY_FOV_TYPES_LIST);
@@ -26,7 +36,16 @@ function getEffectiveThreat(ev: EventItem): string {
   if (explicit) return explicit.toUpperCase();
   const etype = (ev.event_type || "").toLowerCase();
   if (etype.includes("watchlist") || etype.includes("suspect")) return "CRITICAL";
-  if (etype.includes("intrusion") || etype.includes("line") || etype.includes("loiter")) return "HIGH";
+  if (
+    etype.includes("intrusion") ||
+    etype.includes("line") ||
+    etype.includes("loiter") ||
+    etype.includes("suspicious") ||
+    etype.includes("stopped_vehicle") ||
+    etype.includes("night")
+  ) {
+    return "HIGH";
+  }
   return "INFO";
 }
 
@@ -47,15 +66,30 @@ export function Alerts() {
   const [selectedCamera, setSelectedCamera] = useState<string>("all");
   const [threatFilter, setThreatFilter] = useState<string>("all");
   const [dedupEnabled, setDedupEnabled] = useState(true);
+  const [showAcknowledged, setShowAcknowledged] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
   const [acknowledgedIds, setAcknowledgedIds] = useState<Set<string>>(new Set());
   const [actionError, setActionError] = useState("");
   const [selectedEvidenceEvent, setSelectedEvidenceEvent] = useState<EventItem | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [flaggedPlate, setFlaggedPlate] = useState("");
 
   const { data: rawEvents = [], isLoading, isError, refetch } = useEvents({
     limit: 100,
     exclude_types: NOISY_FOV_TYPES_LIST,
+    include_acknowledged: showAcknowledged,
+  });
+  const plateFilter = activeTab === "anpr" ? searchQuery.trim() : "";
+  const camFilter = activeTab === "anpr" && selectedCamera !== "all" ? selectedCamera : "";
+  const {
+    data: anprSightings = [],
+    isLoading: anprLoading,
+    isError: anprError,
+    refetch: refetchAnpr,
+  } = usePlateSightings({
+    ...(plateFilter ? { plate: plateFilter } : {}),
+    ...(camFilter ? { camera_id: camFilter } : {}),
+    limit: 100,
   });
   const { data: cameras = [] } = useCameras();
 
@@ -79,9 +113,9 @@ export function Alerts() {
 
   // Grouping & deduplication of rapid boundary crossing / exit events
   const processedEvents = useMemo(() => {
-    // Exclude acknowledged events and noisy FOV routine events
+    // Exclude acknowledged events (unless reviewing acknowledged history) and noisy FOV routine events
     const active = rawEvents
-      .filter((ev) => !acknowledgedIds.has(ev.id))
+      .filter((ev) => showAcknowledged || (!ev.acknowledged && !acknowledgedIds.has(ev.id)))
       .filter((ev) => !NOISY_FOV_TYPES.has((ev.event_type || "").toLowerCase()));
 
     if (!dedupEnabled) {
@@ -121,20 +155,20 @@ export function Alerts() {
       }
     }
     return grouped;
-  }, [rawEvents, acknowledgedIds, dedupEnabled]);
+  }, [rawEvents, acknowledgedIds, dedupEnabled, showAcknowledged]);
 
   // Counts per tab
   const tabCounts = useMemo(() => {
-    const counts = { all: 0, watchlist: 0, intrusions: 0, exits: 0, system: 0 };
+    const counts = { all: 0, watchlist: 0, intrusions: 0, exits: 0, anpr: anprSightings.length, system: 0 };
     for (const item of processedEvents) {
       counts.all += 1;
       const cat = getEventCategory(item.event);
-      if (cat in counts) {
+      if (cat in counts && cat !== "anpr") {
         counts[cat] += 1;
       }
     }
     return counts;
-  }, [processedEvents]);
+  }, [processedEvents, anprSightings.length]);
 
   // Filter by tab, search, camera, threat level
   const filteredEvents = useMemo(() => {
@@ -206,7 +240,8 @@ export function Alerts() {
     }
   };
 
-  const handleAcknowledge = (ids: string[]) => {
+  const handleAcknowledge = async (ids: string[]) => {
+    setActionError("");
     setAcknowledgedIds((prev) => {
       const next = new Set(prev);
       for (const id of ids) {
@@ -214,9 +249,66 @@ export function Alerts() {
       }
       return next;
     });
+    try {
+      await acknowledgeEvents(ids);
+      await qc.invalidateQueries({ queryKey: ["events"] });
+    } catch (err) {
+      setAcknowledgedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) {
+          next.delete(id);
+        }
+        return next;
+      });
+      setActionError(err instanceof Error ? err.message : "Failed to acknowledge alert.");
+    }
+  };
+
+  const handleFlagPlate = async (s: PlateSighting) => {
+    setActionError("");
+    setFlaggedPlate("");
+    try {
+      await enrollPlateTarget({
+        name: `Flagged ${s.plate_text}`,
+        plate_number: s.plate_text,
+        threat_level: "HIGH",
+        vehicle_description: s.vehicle_class,
+      });
+      setFlaggedPlate(s.plate_text);
+      await qc.invalidateQueries({ queryKey: ["watchlist"] });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not flag license plate.");
+    }
   };
 
   const handleExportCSV = () => {
+    if (activeTab === "anpr") {
+      if (anprSightings.length === 0) return;
+      const headers = ["Timestamp", "ISO_Time", "Camera_ID", "Camera_Name", "Plate_Text", "Vehicle_Class", "Confidence_Pct", "Sight_Count"];
+      const rows = anprSightings.map((s) =>
+        [
+          csvEscape(s.timestamp),
+          csvEscape(new Date(s.timestamp * 1000).toISOString()),
+          csvEscape(s.camera_id),
+          csvEscape(cameraMap.get(s.camera_id) || s.camera_id),
+          csvEscape(s.plate_text),
+          csvEscape(s.vehicle_class),
+          csvEscape(Math.round(s.confidence * 100)),
+          csvEscape(s.sight_count),
+        ].join(","),
+      );
+      const csvData = [headers.map(csvEscape).join(","), ...rows].join("\n");
+      const blob = new Blob([csvData], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `ibvap_anpr_sightings_${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return;
+    }
     if (filteredEvents.length === 0) return;
     const headers = [
       "Timestamp",
@@ -303,7 +395,11 @@ export function Alerts() {
               type="button"
               onClick={() => {
                 setActionError("");
-                void refetch();
+                if (activeTab === "anpr") {
+                  void refetchAnpr();
+                } else {
+                  void refetch();
+                }
               }}
               className="ui-btn ui-btn-compact"
             >
@@ -313,7 +409,7 @@ export function Alerts() {
             <button
               type="button"
               onClick={handleExportCSV}
-              disabled={filteredEvents.length === 0}
+              disabled={activeTab === "anpr" ? anprSightings.length === 0 : filteredEvents.length === 0}
               className="ui-btn ui-btn-compact"
               title="Export filtered alerts to CSV incident report"
             >
@@ -359,6 +455,24 @@ export function Alerts() {
         </div>
       )}
 
+      {flaggedPlate && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 rounded-[var(--r-panel)] border border-[var(--ok-border)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs text-[var(--ok)]"
+        >
+          <span className="font-medium">
+            Added plate <span className="font-mono font-bold">{flaggedPlate}</span> to active vehicle watchlist.
+          </span>
+          <button
+            type="button"
+            onClick={() => setFlaggedPlate("")}
+            className="font-semibold underline underline-offset-2 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Categorized Tabs Bar */}
       <div className="ui-tabs">
         {[
@@ -366,6 +480,7 @@ export function Alerts() {
           { id: "watchlist", label: "Watchlist Matches", count: tabCounts.watchlist, icon: CrosshairIcon },
           { id: "intrusions", label: "Intrusions", count: tabCounts.intrusions, icon: AlertTriangleIcon },
           { id: "exits", label: "Exits", count: tabCounts.exits, icon: ShieldCheckIcon },
+          { id: "anpr", label: "ANPR Sightings", count: tabCounts.anpr, icon: VideoIcon },
           { id: "system", label: "System", count: tabCounts.system, icon: SparkIcon },
         ].map((tab) => {
           const isActive = activeTab === tab.id;
@@ -435,12 +550,87 @@ export function Alerts() {
             <option value="AMBER">Amber / Medium</option>
             <option value="LOW">Low</option>
           </select>
+
+          <label className="inline-flex h-8 items-center gap-2 rounded-[var(--r-control)] border border-[var(--line)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--ink)] cursor-pointer select-none hover:border-[var(--line-strong)] transition-colors">
+            <input
+              type="checkbox"
+              checked={showAcknowledged}
+              onChange={(e) => setShowAcknowledged(e.target.checked)}
+              className="h-3.5 w-3.5 cursor-pointer"
+            />
+            <span>Show Acknowledged</span>
+          </label>
         </div>
       </div>
 
-      {/* Events List */}
+      {/* Events or ANPR Sightings List */}
       <div className="space-y-2.5">
-        {isLoading ? (
+        {activeTab === "anpr" ? (
+          anprLoading ? (
+            <div className="ui-panel py-16 text-center text-xs text-[var(--ink-muted)] font-medium">
+              Loading historical ANPR vehicle sightings...
+            </div>
+          ) : anprError ? (
+            <div className="ui-panel border-[var(--warn-border)] bg-[var(--warn-soft)] p-10 text-center">
+              <h3 className="text-sm font-semibold text-[var(--ink-strong)]">ANPR sightings are unavailable</h3>
+              <button type="button" onClick={() => void refetchAnpr()} className="ui-btn ui-btn-sm mt-4">
+                Try again
+              </button>
+            </div>
+          ) : anprSightings.length === 0 ? (
+            <div className="ui-panel py-16 px-4 text-center space-y-2">
+              <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-[var(--r-control)] border border-[var(--line)] bg-[var(--bg-elevated)] text-[var(--ink-muted)]">
+                <VideoIcon className="w-5 h-5" />
+              </div>
+              <h3 className="text-sm font-bold text-[var(--ink-strong)]">No ANPR plate sightings logged yet</h3>
+              <p className="text-xs text-[var(--ink-muted)] max-w-sm mx-auto">
+                {searchQuery
+                  ? `No captured number plates match "${searchQuery}".`
+                  : "Vehicle license plate captures from active camera feeds will appear here automatically."}
+              </p>
+            </div>
+          ) : (
+            anprSightings.map((s) => {
+              const camName = cameraMap.get(s.camera_id) || `Camera ${s.camera_id.slice(0, 8)}`;
+              return (
+                <div
+                  key={s.id}
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-[var(--r-panel)] border border-[var(--line)] bg-[var(--bg-surface)] p-3.5"
+                >
+                  <div className="flex items-center gap-3.5 flex-wrap min-w-0">
+                    <span className="inline-flex items-center rounded-[var(--r-control)] border border-[var(--accent)]/40 bg-[var(--bg-recessed)] px-2.5 py-1 font-mono text-xs font-bold tracking-wider text-[var(--ink-strong)]">
+                      {s.plate_text}
+                    </span>
+                    <span className="ui-badge uppercase">{s.vehicle_class || "vehicle"}</span>
+                    <span className="text-xs font-semibold text-[var(--ink-strong)] inline-flex items-center gap-1">
+                      <VideoIcon className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                      {camName}
+                    </span>
+                    <span className="ui-badge">Seen ×{s.sight_count}</span>
+                    <span className="text-[11px] font-mono text-[var(--ink-muted)]">
+                      OCR {Math.round(s.confidence * 100)}%
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between sm:justify-end gap-2.5 pt-2 sm:pt-0 border-t sm:border-t-0 border-[var(--line)] shrink-0">
+                    <span className="text-xs font-mono text-[var(--ink-muted)] whitespace-nowrap">
+                      {formatTime(s.timestamp)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleFlagPlate(s)}
+                      className="ui-btn ui-btn-compact"
+                      title="Enroll this vehicle plate onto the active security watchlist"
+                    >
+                      <CrosshairIcon className="w-3.5 h-3.5 text-[var(--signal)]" />
+                      <span>Flag Watchlist</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )
+        ) : isLoading ? (
           <div className="ui-panel py-16 text-center text-xs text-[var(--ink-muted)] font-medium">
             Loading operational activity feed...
           </div>
@@ -478,6 +668,7 @@ export function Alerts() {
             const isWatchlist = rawType.includes("watchlist") || rawType.includes("suspect");
             const isIntrusion = rawType.includes("intrusion");
             const isExit = rawType.includes("exit");
+            const isNight = rawType.includes("night");
             const isCritical =
               ev.explanation?.threat_level === "CRITICAL" ||
               ev.explanation?.tier === "RED" ||
@@ -489,19 +680,19 @@ export function Alerts() {
               ? "border-[var(--signal-border)] bg-[var(--bg-elevated)]"
               : isIntrusion
               ? "border-[var(--signal-border)] bg-[var(--bg-surface)]"
-              : isExit
+              : isExit || isNight
               ? "border-[var(--warn-border)] bg-[var(--bg-surface)]"
               : "border-[var(--line)] bg-[var(--bg-surface)]";
 
             const badgeTone = isCritical || isIntrusion
               ? "ui-badge-signal"
-              : isExit
+              : isExit || isNight
               ? "ui-badge-warn"
               : "";
 
             const indicatorTone = isCritical || isIntrusion
               ? "bg-[var(--signal)]"
-              : isExit
+              : isExit || isNight
               ? "bg-[var(--warn)]"
               : "bg-[var(--ink-subtle)]";
 
@@ -601,14 +792,20 @@ export function Alerts() {
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={() => handleAcknowledge(ids)}
-                    className="ui-btn ui-btn-compact"
-                    title="Dismiss alert"
-                  >
-                    Acknowledge
-                  </button>
+                  {ev.acknowledged ? (
+                    <span className="ui-badge text-[var(--ok)] border-[var(--ok-border)]">
+                      Acknowledged
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleAcknowledge(ids)}
+                      className="ui-btn ui-btn-compact"
+                      title="Acknowledge and persist alert dismissal"
+                    >
+                      Acknowledge
+                    </button>
+                  )}
                 </div>
               </div>
             );

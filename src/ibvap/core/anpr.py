@@ -9,13 +9,15 @@ import contextlib
 import logging
 import os
 import re
+import sys
 import threading
 import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from pathlib import Path
+from typing import Any, cast
 
 import cv2
 import numpy as np
@@ -25,6 +27,58 @@ logger = logging.getLogger(__name__)
 # Serializes PaddleOCR construction across worker threads: concurrent native
 # engine loads hard-crash some installs (observed 0xc0000139 under pytest).
 _PADDLE_INIT_LOCK = threading.Lock()
+DEFAULT_OCR_MODELS_DIR = Path("models/ocr")
+DEFAULT_DET_MODEL_NAME = "PP-OCRv6_medium_det"
+DEFAULT_REC_MODEL_NAME = "PP-OCRv6_medium_rec"
+_TRUTHY_ENV = frozenset({"1", "true", "yes", "on"})
+
+
+def _is_valid_onnx_model_dir(model_dir: Path) -> bool:
+    onnx_file = model_dir / "inference.onnx"
+    yml_file = model_dir / "inference.yml"
+    try:
+        return (
+            model_dir.is_dir()
+            and onnx_file.is_file()
+            and onnx_file.stat().st_size > 0
+            and yml_file.is_file()
+            and yml_file.stat().st_size > 0
+        )
+    except OSError:
+        return False
+
+
+def resolve_local_ocr_model_dirs(
+    models_dir: str | Path | None = None,
+    det_model_name: str | None = None,
+    rec_model_name: str | None = None,
+) -> tuple[Path, Path] | None:
+    """Return (det_dir, rec_dir) when both local ONNX OCR model directories are staged."""
+    root = Path(models_dir or os.getenv("IBVAP_ANPR_MODELS_DIR") or DEFAULT_OCR_MODELS_DIR)
+    det_name = (det_model_name or os.getenv("IBVAP_ANPR_DET_MODEL") or DEFAULT_DET_MODEL_NAME).strip()
+    rec_name = (rec_model_name or os.getenv("IBVAP_ANPR_REC_MODEL") or DEFAULT_REC_MODEL_NAME).strip()
+    det_dir = root / det_name
+    rec_dir = root / rec_name
+    if _is_valid_onnx_model_dir(det_dir) and _is_valid_onnx_model_dir(rec_dir):
+        return det_dir, rec_dir
+    return None
+
+
+def is_anpr_offline_mode() -> bool:
+    return os.getenv("IBVAP_ANPR_OFFLINE", "").strip().lower() in _TRUTHY_ENV
+
+
+def get_anpr_ocr_status(
+    models_dir: str | Path | None = None,
+    det_model_name: str | None = None,
+    rec_model_name: str | None = None,
+) -> str:
+    """Return 'staged-offline', 'missing-offline', or 'lazy-online' for health checks."""
+    if resolve_local_ocr_model_dirs(models_dir, det_model_name, rec_model_name) is not None:
+        return "staged-offline"
+    if is_anpr_offline_mode():
+        return "missing-offline"
+    return "lazy-online"
 
 
 @dataclass(frozen=True)
@@ -229,9 +283,17 @@ class OCRReader:
         self,
         ocr_engine: Callable[[np.ndarray], list[PlateCandidate]] | None = None,
         device: str | None = None,
+        models_dir: str | Path | None = None,
+        offline: bool | None = None,
+        det_model_name: str | None = None,
+        rec_model_name: str | None = None,
     ) -> None:
         self.ocr_engine = ocr_engine
         self.device = device or os.getenv("IBVAP_ANPR_DEVICE", "cpu")
+        self.models_dir = Path(models_dir) if models_dir is not None else None
+        self.offline = offline
+        self.det_model_name = (det_model_name or os.getenv("IBVAP_ANPR_DET_MODEL") or DEFAULT_DET_MODEL_NAME).strip()
+        self.rec_model_name = (rec_model_name or os.getenv("IBVAP_ANPR_REC_MODEL") or DEFAULT_REC_MODEL_NAME).strip()
         self._paddle_ocr: Any = None
         # Task 3: instance-level lock serializing native Paddle predict calls.
         # Deliberately NOT a global singleton: ANPRPipeline instances are
@@ -279,16 +341,59 @@ class OCRReader:
         try:
             with _PADDLE_INIT_LOCK:
                 if self._paddle_ocr is None:
-                    from paddleocr import PaddleOCR
-
-                    self._paddle_ocr = PaddleOCR(
-                        lang="en",
-                        engine="onnxruntime",
-                        device=self.device,
-                        use_doc_orientation_classify=False,
-                        use_doc_unwarping=False,
-                        use_textline_orientation=False,
+                    offline_mode = is_anpr_offline_mode() if self.offline is None else self.offline
+                    local_dirs = resolve_local_ocr_model_dirs(
+                        self.models_dir,
+                        self.det_model_name,
+                        self.rec_model_name,
                     )
+                    if offline_mode and local_dirs is None:
+                        root = self.models_dir or Path(os.getenv("IBVAP_ANPR_MODELS_DIR") or DEFAULT_OCR_MODELS_DIR)
+                        logger.warning(
+                            "anpr_offline_models_missing",
+                            extra={
+                                "models_dir": str(root),
+                                "det_model": self.det_model_name,
+                                "rec_model": self.rec_model_name,
+                                "hint": "Run 'uv run python scripts/stage_ocr_models.py' before air-gap deployment.",
+                            },
+                        )
+                        with self._predict_lock:
+                            self._paddle_last_error_at = time.monotonic()
+                        return []
+
+                    if local_dirs is not None or offline_mode:
+                        os.environ["PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK"] = "True"
+                        for mod_name in ("paddlex.utils.flags", "paddlex.inference.utils.official_models"):
+                            mod = sys.modules.get(mod_name)
+                            if mod is not None:
+                                with contextlib.suppress(Exception):
+                                    mod.__dict__["DISABLE_MODEL_SOURCE_CHECK"] = True
+
+                    from paddleocr import PaddleOCR  # pyright: ignore[reportMissingTypeStubs]
+
+                    if local_dirs is not None:
+                        det_dir, rec_dir = local_dirs
+                        self._paddle_ocr = PaddleOCR(
+                            text_detection_model_name=self.det_model_name,
+                            text_detection_model_dir=str(det_dir),
+                            text_recognition_model_name=self.rec_model_name,
+                            text_recognition_model_dir=str(rec_dir),
+                            engine="onnxruntime",
+                            device=self.device,
+                            use_doc_orientation_classify=False,
+                            use_doc_unwarping=False,
+                            use_textline_orientation=False,
+                        )
+                    else:
+                        self._paddle_ocr = PaddleOCR(
+                            lang="en",
+                            engine="onnxruntime",
+                            device=self.device,
+                            use_doc_orientation_classify=False,
+                            use_doc_unwarping=False,
+                            use_textline_orientation=False,
+                        )
 
             with self._predict_lock:
                 # Upscale tiny plate crops and add border margin so edge glyphs are not clipped.
@@ -325,13 +430,13 @@ class OCRReader:
                 oh, ow = ocr_img.shape[:2]
                 for result in results:
                     if isinstance(result, Mapping):
-                        data: Mapping[str, Any] = result
+                        data = cast("Mapping[str, Any]", result)
                     else:
                         json_value = getattr(result, "json", None)
-                        parsed = json_value() if callable(json_value) else json_value
+                        parsed: Any = json_value() if callable(json_value) else json_value
                         if not isinstance(parsed, Mapping):
                             continue
-                        data = parsed
+                        data = cast("Mapping[str, Any]", parsed)
                     texts = data.get("rec_texts", [])
                     scores = data.get("rec_scores", [])
                     boxes = data.get("rec_boxes", [])
@@ -697,14 +802,14 @@ class SightingsStore:
         return results[:limit]
 
 
-_GLOBAL_SIGHTINGS_STORE: SightingsStore | None = None
+_global_sightings_store: SightingsStore | None = None
 _SIGHTINGS_LOCK = threading.Lock()
 
 
 def get_sightings_store() -> SightingsStore:
-    global _GLOBAL_SIGHTINGS_STORE
-    if _GLOBAL_SIGHTINGS_STORE is None:
+    global _global_sightings_store
+    if _global_sightings_store is None:
         with _SIGHTINGS_LOCK:
-            if _GLOBAL_SIGHTINGS_STORE is None:
-                _GLOBAL_SIGHTINGS_STORE = SightingsStore()
-    return _GLOBAL_SIGHTINGS_STORE
+            if _global_sightings_store is None:
+                _global_sightings_store = SightingsStore()
+    return _global_sightings_store

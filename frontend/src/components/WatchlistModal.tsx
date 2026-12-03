@@ -24,13 +24,13 @@ interface WatchlistModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialTarget?: {
-    trackId?: string;
-    label?: string;
-    confidence?: number;
-    thumbnail?: string | null;
-    targetType?: "face" | "plate";
-    plateNumber?: string;
-    vehicleClass?: string;
+    trackId?: string | undefined;
+    label?: string | undefined;
+    confidence?: number | undefined;
+    thumbnail?: string | null | undefined;
+    targetType?: "face" | "plate" | undefined;
+    plateNumber?: string | undefined;
+    vehicleClass?: string | undefined;
   } | null;
 }
 
@@ -158,9 +158,11 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
           setPhotoPreviews([initialTarget.thumbnail]);
           try {
             const parts = initialTarget.thumbnail.split(",");
-            if (parts.length === 2) {
-              const mime = parts[0].match(/:(.*?);/)?.[1] || "image/jpeg";
-              const byteChars = atob(parts[1]);
+            const headerPart = parts[0];
+            const b64Part = parts[1];
+            if (parts.length === 2 && headerPart && b64Part) {
+              const mime = headerPart.match(/:(.*?);/)?.[1] || "image/jpeg";
+              const byteChars = atob(b64Part);
               const byteNumbers = new Uint8Array(byteChars.length);
               for (let i = 0; i < byteChars.length; i++) {
                 byteNumbers[i] = byteChars.charCodeAt(i);
@@ -277,13 +279,15 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
           b64 = match ? match[1] : undefined;
         }
 
+        const vehDesc = vehicleDescription.trim();
+        const trimmedNotes = notes.trim();
         await enrollPlateTarget({
           name: profileName,
           plate_number: cleanPlate,
           threat_level: threatLevel,
-          vehicle_description: vehicleDescription.trim() || undefined,
-          notes: notes.trim() || undefined,
-          thumbnail_b64: b64,
+          ...(vehDesc ? { vehicle_description: vehDesc } : {}),
+          ...(trimmedNotes ? { notes: trimmedNotes } : {}),
+          ...(b64 ? { thumbnail_b64: b64 } : {}),
         });
 
         await qc.invalidateQueries({ queryKey: ["watchlist"] });

@@ -10,7 +10,7 @@ import math
 import threading
 import time
 import uuid
-from typing import Any
+from typing import Any, cast
 
 from pydantic import BaseModel, Field
 
@@ -27,6 +27,10 @@ class SightingRecord(BaseModel):
     is_intrusion: bool = False
 
 
+def _empty_sightings() -> list[SightingRecord]:
+    return []
+
+
 class SubjectDossier(BaseModel):
     dossier_id: str
     subject_type: str = "person"
@@ -35,7 +39,7 @@ class SubjectDossier(BaseModel):
     first_seen_ts: float
     last_seen_ts: float
     cameras_visited: list[str] = Field(default_factory=list)
-    sightings: list[SightingRecord] = Field(default_factory=list)
+    sightings: list[SightingRecord] = Field(default_factory=_empty_sightings)
     plate: str | None = None
     is_active: bool = True
 
@@ -67,8 +71,9 @@ class HandoverEngine:
 
             for cam in cam_list:
                 if isinstance(cam, dict):
-                    cam_id = str(cam.get("id", ""))
-                    cam_name = str(cam.get("name", cam_id[:8]))
+                    cam_dict = cast("dict[str, Any]", cam)
+                    cam_id = str(cam_dict.get("id", ""))
+                    cam_name = str(cam_dict.get("name", cam_id[:8]))
                 else:
                     cam_id = str(cam)
                     cam_name = cam_id[:8]

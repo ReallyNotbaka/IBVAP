@@ -67,3 +67,7 @@ def _select_plate_detections(
         if any(_boxes_intersect(cb, vb) for cb in cached_boxes for vb in vehicle_boxes):
             return cached
     return fresh
+
+
+match_vehicle_track = _match_vehicle_track
+select_plate_detections = _select_plate_detections

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from typing import Any, cast
 from urllib.parse import quote, unquote
 
 import httpx
@@ -56,11 +56,12 @@ class MediaGatewayClient:
             client = await self._get_client()
             resp = await client.get("/v3/paths/list")
             if resp.status_code == 200:
-                data = resp.json()
+                data: Any = resp.json()
                 if isinstance(data, dict):
-                    items = data.get("items", [])
+                    data_dict = cast("dict[str, Any]", data)
+                    items: Any = data_dict.get("items", [])
                     if isinstance(items, list):
-                        return items
+                        return cast("list[dict[str, Any]]", items)
             return []
         except Exception as exc:
             logger.debug("Failed to list MediaMTX paths", error=str(exc))
@@ -72,9 +73,9 @@ class MediaGatewayClient:
             client = await self._get_client()
             resp = await client.get(f"/v3/paths/get/{quote(name, safe='')}")
             if resp.status_code == 200:
-                data = resp.json()
+                data: Any = resp.json()
                 if isinstance(data, dict):
-                    return data
+                    return cast("dict[str, Any]", data)
             return None
         except Exception as exc:
             logger.debug("Failed to get MediaMTX path", name=name, error=str(exc))
@@ -176,9 +177,9 @@ class MockMediaMTXServer:
                 body_json: dict[str, Any] = {}
                 if body_bytes:
                     try:
-                        parsed = json.loads(body_bytes.decode("utf-8"))
+                        parsed: Any = json.loads(body_bytes.decode("utf-8"))
                         if isinstance(parsed, dict):
-                            body_json = parsed
+                            body_json = cast("dict[str, Any]", parsed)
                     except Exception:
                         body_json = {}
 

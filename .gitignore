@@ -33,6 +33,7 @@ data/settings.json
 *.onnx
 !models/*.onnx
 models/yolo26[smlx]*.onnx
+models/ocr/
 !models/.gitkeep
 !data/.gitkeep
 server*.log

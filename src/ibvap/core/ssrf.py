@@ -34,7 +34,7 @@ _BLOCKED_NETS = [
 ]
 
 # Control-plane / storage that must never be reachable from camera worker
-_CONTROL_PLANE_NETS = [
+_CONTROL_PLANE_NETS: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = [
     # loopback already above; add typical k8s / DB private ranges if configured via policy
 ]
 
@@ -42,6 +42,7 @@ _CONTROL_PLANE_NETS = [
 _DEFAULT_ALLOWED_PORTS: frozenset[int] = frozenset(
     {80, 443, 554, 8554, 4747, 8080, 8000, 8081, 8082, 8008, 8888, 5544, 7070, 7447, 9997, 1935}
 )
+DEFAULT_ALLOWED_PORTS: frozenset[int] = _DEFAULT_ALLOWED_PORTS
 
 
 @dataclass(frozen=True)

@@ -14,7 +14,7 @@ from typing import Any, Protocol
 
 import cv2
 import numpy as np
-import onnxruntime as ort
+import onnxruntime as ort  # pyright: ignore[reportMissingTypeStubs]
 
 SECURITY_CLASSES: dict[int, str] = {
     0: "person",
@@ -74,68 +74,72 @@ class ONNXDetectorProvider:
         self._local = threading.local()
         self._inference_lock = threading.Lock()
 
-        sess_options = ort.SessionOptions()
-        sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        ort_mod: Any = ort
+        sess_options: Any = ort_mod.SessionOptions()
+        sess_options.graph_optimization_level = ort_mod.GraphOptimizationLevel.ORT_ENABLE_ALL
         sess_options.enable_mem_pattern = True
         sess_options.enable_cpu_mem_arena = True
         sess_options.intra_op_num_threads = 4
 
-        available = ort.get_available_providers()
+        available: list[str] = [str(p) for p in ort_mod.get_available_providers()]
+        self._session: Any
         try:
             if providers is not None:
                 dml_active = "DmlExecutionProvider" in providers
                 prov_options = (
                     [{"device_id": 0} if p == "DmlExecutionProvider" else {} for p in providers] if dml_active else None
                 )
-                self._session = ort.InferenceSession(
+                self._session = ort_mod.InferenceSession(
                     self._model_path,
                     sess_options=sess_options,
                     providers=providers,
                     provider_options=prov_options,
                 )
             elif "DmlExecutionProvider" in available:
-                self._session = ort.InferenceSession(
+                self._session = ort_mod.InferenceSession(
                     self._model_path,
                     sess_options=sess_options,
                     providers=["DmlExecutionProvider", "CPUExecutionProvider"],
                     provider_options=[{"device_id": 0}, {}],
                 )
             else:
-                self._session = ort.InferenceSession(
+                self._session = ort_mod.InferenceSession(
                     self._model_path,
                     sess_options=sess_options,
                     providers=["CPUExecutionProvider"],
                 )
-            active = self._session.get_providers()
+            active: list[str] = [str(p) for p in self._session.get_providers()]
             self._runtime = "directml" if "DmlExecutionProvider" in active else "cpu"
         except Exception:
             try:
                 if "DmlExecutionProvider" in available:
-                    self._session = ort.InferenceSession(
+                    self._session = ort_mod.InferenceSession(
                         self._model_path,
                         sess_options=sess_options,
                         providers=["DmlExecutionProvider", "CPUExecutionProvider"],
                         provider_options=[{"device_id": 0}, {}],
                     )
-                    active = self._session.get_providers()
+                    active = [str(p) for p in self._session.get_providers()]
                     self._runtime = "directml" if "DmlExecutionProvider" in active else "cpu"
                 else:
-                    self._session = ort.InferenceSession(
+                    self._session = ort_mod.InferenceSession(
                         self._model_path,
                         sess_options=sess_options,
                         providers=["CPUExecutionProvider"],
                     )
                     self._runtime = "cpu"
             except Exception:
-                self._session = ort.InferenceSession(
+                self._session = ort_mod.InferenceSession(
                     self._model_path,
                     sess_options=sess_options,
                     providers=["CPUExecutionProvider"],
                 )
                 self._runtime = "cpu"
 
-        self._input_name = self._session.get_inputs()[0].name
-        self._output_name = self._session.get_outputs()[0].name
+        inputs_meta: list[Any] = list(self._session.get_inputs())
+        outputs_meta: list[Any] = list(self._session.get_outputs())
+        self._input_name: str = str(inputs_meta[0].name)
+        self._output_name: str = str(outputs_meta[0].name)
 
     @property
     def model_id(self) -> str:
@@ -210,7 +214,7 @@ class ONNXDetectorProvider:
         np.multiply(rgb_buf.transpose(2, 0, 1), self._INV_255, out=blob_buf[0])
         return blob_buf, scale, float(left), float(top)
 
-    def detect(self, frame: np.ndarray, frame_id: int = 0) -> list[Detection]:
+    def detect(self, frame: np.ndarray | None, frame_id: int = 0) -> list[Detection]:
         """Run object detection on an image/frame.
 
         Returns list of Detection dataclasses with normalized bounding boxes [0, 1].
@@ -222,7 +226,7 @@ class ONNXDetectorProvider:
         blob, scale, pad_x, pad_y = self._preprocess(frame)
 
         with self._inference_lock:
-            outputs = self._session.run(None, {self._input_name: blob})
+            outputs: list[Any] = self._session.run(None, {self._input_name: blob})
         output: np.ndarray = np.asarray(outputs[0], dtype=np.float32)
 
         if output.ndim == 3:

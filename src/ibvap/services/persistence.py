@@ -12,10 +12,12 @@ import contextlib
 import time
 import uuid
 import weakref
-from typing import Any
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from typing import Any, cast
 
 import structlog
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,22 +25,22 @@ from ibvap.config import Settings
 from ibvap.core.camera_state import CameraState, CameraStateMachine
 from ibvap.db import get_sessionmaker, init_db
 from ibvap.events.outbox import (
-    _DEDUP_EVENT_INDEX,
-    _DEDUP_OUTBOX_INDEX,
-    _EVENTS,
-    _OUTBOX,
-    _OUTBOX_ID_INDEX,
+    DEDUP_EVENT_INDEX,
+    DEDUP_OUTBOX_INDEX,
+    EVENTS_STORE,
+    OUTBOX_ID_INDEX,
+    OUTBOX_LOCK,
+    OUTBOX_STORE,
     OutboxEntry,
 )
-from ibvap.events.outbox import _LOCK as OUTBOX_LOCK
 from ibvap.models import Camera as DBCamera
 from ibvap.models import CredentialReference, Organization, Site
 from ibvap.models import Outbox as DBOutbox
 from ibvap.services.stream_worker import (
-    _CAMERAS,
-    _PLAYBACK,
-    _STATE_MACHINES,
-    _start_camera_worker,
+    CAMERAS,
+    PLAYBACK,
+    STATE_MACHINES,
+    start_camera_worker,
 )
 
 logger = structlog.get_logger(__name__)
@@ -256,9 +258,12 @@ async def save_camera_to_db(cam_data: dict[str, Any]) -> None:
                     )
                     session.add(new_cam)
 
-                enc = cam_data.get("_enc") or {}
-                enc_user = enc.get("username")
-                enc_pass = enc.get("password")
+                raw_enc: Any = cam_data.get("_enc")
+                enc = cast("dict[str, Any]", raw_enc) if isinstance(raw_enc, dict) else {}
+                raw_enc_user: Any = enc.get("username")
+                raw_enc_pass: Any = enc.get("password")
+                enc_user = raw_enc_user if isinstance(raw_enc_user, str) else None
+                enc_pass = raw_enc_pass if isinstance(raw_enc_pass, str) else None
                 cred_res = await session.execute(
                     select(CredentialReference).where(CredentialReference.camera_id == cam_uuid)
                 )
@@ -328,6 +333,31 @@ async def save_outbox_event_to_db(entry: OutboxEntry) -> None:
         logger.warning("save_outbox_event_error", error=str(e), event_id=entry.id)
 
 
+async def update_outbox_delivery_in_db(
+    entry_id: str,
+    *,
+    status: str,
+    next_attempt_at: float | None = None,
+) -> None:
+    """Persist outbox delivery status and retry schedule to the durable database."""
+    try:
+        try:
+            evt_uuid = uuid.UUID(entry_id)
+        except (ValueError, TypeError):
+            return
+
+        next_dt = datetime.fromtimestamp(next_attempt_at, tz=UTC) if next_attempt_at is not None else None
+        async with _db_write_guard():
+            sm = get_sessionmaker()
+            async with sm() as session:
+                await session.execute(
+                    update(DBOutbox).where(DBOutbox.id == evt_uuid).values(status=status, next_attempt_at=next_dt)
+                )
+                await session.commit()
+    except Exception as e:
+        logger.warning("update_outbox_delivery_error", error=str(e), event_id=entry_id, status=status)
+
+
 async def clear_outbox_events_from_db() -> int:
     """Clear all outbox events from the durable database."""
     try:
@@ -342,16 +372,54 @@ async def clear_outbox_events_from_db() -> int:
         return 0
 
 
+async def persist_acknowledged_events_to_db(records: Sequence[tuple[str | None, dict[str, Any]]]) -> int:
+    """Persist acknowledgment metadata in DBOutbox.payload so it survives restarts."""
+    if not records:
+        return 0
+    updated_count = 0
+    try:
+        async with _db_write_guard():
+            sm = get_sessionmaker()
+            async with sm() as session:
+                for outbox_id, payload in records:
+                    row_uuid: uuid.UUID | None = None
+                    if outbox_id:
+                        with contextlib.suppress(ValueError, TypeError):
+                            row_uuid = uuid.UUID(outbox_id)
+                    if row_uuid is not None:
+                        res = await session.execute(
+                            update(DBOutbox).where(DBOutbox.id == row_uuid).values(payload=payload)
+                        )
+                        updated_count += int(getattr(res, "rowcount", 0) or 0)
+                    else:
+                        dedup_key = payload.get("dedup_key")
+                        if isinstance(dedup_key, str) and dedup_key:
+                            res = await session.execute(
+                                update(DBOutbox).where(DBOutbox.dedup_key == dedup_key).values(payload=payload)
+                            )
+                            updated_count += int(getattr(res, "rowcount", 0) or 0)
+                await session.commit()
+    except Exception as e:
+        logger.warning("persist_acknowledged_events_error", error=str(e))
+    return updated_count
+
+
 _PENDING_MIRRORS_KEY = "ibvap_outbox_pending_mirrors"
 _MIRROR_LISTENERS_ARMED_KEY = "ibvap_outbox_listeners_armed"
 
 
-def _drain_pending_mirrors(sync_session) -> None:
-    """after_commit hook: mirror committed DB rows into the in-mem timeline."""
+def _drain_pending_mirrors(sync_session: Any) -> None:
+    """after_commit hook: mirror committed DB rows into the in-mem timeline.
+
+    Savepoint commits fire ``after_commit`` with ``in_nested_transaction() == True``;
+    skip those so uncommitted outer transactions never leak in-mem events and
+    multiple writes within one transaction stay queued until outer commit.
+    """
     from ibvap.events.outbox import transactional_write
 
+    if sync_session.in_nested_transaction():
+        return
     pending = sync_session.info.pop(_PENDING_MIRRORS_KEY, [])
-    sync_session.info.pop(_MIRROR_LISTENERS_ARMED_KEY, None)
     for item in pending:
         transactional_write(
             item["event"],
@@ -362,31 +430,15 @@ def _drain_pending_mirrors(sync_session) -> None:
         )
 
 
-def _discard_pending_mirrors(sync_session, previous_transaction) -> None:
-    """after_soft_rollback hook: drop mirrors whose transaction did not commit.
-
-    Fires for SAVEPOINT rollbacks too (e.g. our own dedup SAVEPOINT below) —
-    those must NOT discard pendings, since the outer transaction survives
-    (outermost transactions have ``parent is None``); the once-listener is
-    consumed either way, so re-arm after ignoring a savepoint rollback.
-    """
-    from sqlalchemy import event as sa_event
-
+def _discard_pending_mirrors(sync_session: Any, previous_transaction: Any) -> None:
+    """after_soft_rollback hook: drop mirrors whose outer transaction rolled back."""
     if getattr(previous_transaction, "parent", None) is not None:
-        sa_event.listen(sync_session, "after_soft_rollback", _discard_pending_mirrors, once=True)
         return
     sync_session.info.pop(_PENDING_MIRRORS_KEY, None)
-    sync_session.info.pop(_MIRROR_LISTENERS_ARMED_KEY, None)
 
 
 def _defer_mirror(session: AsyncSession, event: dict[str, Any], key: str | None, topic: str, entry_id: str) -> None:
-    """Queue the in-mem mirror until the caller's transaction commits.
-
-    A caller rollback discards the queue (no in-mem phantoms, no polluted
-    ``_DEDUP_*``). Handlers are idempotent pop-based drains, so a transient
-    duplicate once-listener (left over when the sibling event fired first) is
-    a harmless no-op.
-    """
+    """Queue the in-mem mirror until the caller's outer transaction commits."""
     from sqlalchemy import event as sa_event
 
     sync_session = session.sync_session
@@ -394,8 +446,8 @@ def _defer_mirror(session: AsyncSession, event: dict[str, Any], key: str | None,
         {"event": event, "key": key, "topics": (topic,), "entry_id": entry_id}
     )
     if not sync_session.info.get(_MIRROR_LISTENERS_ARMED_KEY):
-        sa_event.listen(sync_session, "after_commit", _drain_pending_mirrors, once=True)
-        sa_event.listen(sync_session, "after_soft_rollback", _discard_pending_mirrors, once=True)
+        sa_event.listen(sync_session, "after_commit", _drain_pending_mirrors)
+        sa_event.listen(sync_session, "after_soft_rollback", _discard_pending_mirrors)
         sync_session.info[_MIRROR_LISTENERS_ARMED_KEY] = True
 
 
@@ -484,7 +536,7 @@ async def init_persistence(settings: Settings | None = None) -> None:
 
                 for cam in saved_cameras:
                     cam_id = str(cam.id)
-                    if cam_id in _CAMERAS:
+                    if cam_id in CAMERAS:
                         continue  # already loaded
 
                     meta = cam.meta or {}
@@ -520,7 +572,7 @@ async def init_persistence(settings: Settings | None = None) -> None:
                     if meta.get("_raw_endpoint"):
                         cam_data["_raw_endpoint"] = meta["_raw_endpoint"]
 
-                    _CAMERAS[cam_id] = cam_data
+                    CAMERAS[cam_id] = cam_data
 
                     # Initialize State Machine
                     cam_sm = CameraStateMachine(camera_id=cam_id, stream_epoch=cam.stream_epoch)
@@ -531,11 +583,11 @@ async def init_persistence(settings: Settings | None = None) -> None:
                         cam_sm.transition(CameraState.SAVING, reason="restored_from_db", safe_message="Saving")
                         cam_sm.transition(CameraState.STARTING, reason="restored_from_db", safe_message="Restored")
                         cam_sm.transition(CameraState.STREAMING, reason="restored_from_db", safe_message="Streaming")
-                    _STATE_MACHINES[cam_id] = cam_sm
+                    STATE_MACHINES[cam_id] = cam_sm
 
                     # Initialize playback if file camera
                     if cam.source_type == "video_footage":
-                        _PLAYBACK[cam_id] = {
+                        PLAYBACK[cam_id] = {
                             "state": "playing",
                             "position_seconds": 0.0,
                             "duration_seconds": None,
@@ -550,44 +602,63 @@ async def init_persistence(settings: Settings | None = None) -> None:
 
                 logger.info("cameras_restored_from_db", count=len(saved_cameras))
 
-                # 2. Restore recent events to timeline (up to 500)
+                # 2. Restore recent events + any older still-pending outbox rows (for relay)
                 ev_res = await session.execute(select(DBOutbox).order_by(DBOutbox.created_at.desc()).limit(500))
-                saved_events = ev_res.scalars().all()
+                saved_events = list(ev_res.scalars().all())
+                pending_res = await session.execute(
+                    select(DBOutbox).where(DBOutbox.status == "pending").order_by(DBOutbox.created_at.asc()).limit(1000)
+                )
+                seen_row_ids = {str(row.id) for row in saved_events}
+                for pending_row in pending_res.scalars().all():
+                    if str(pending_row.id) not in seen_row_ids:
+                        saved_events.append(pending_row)
+                        seen_row_ids.add(str(pending_row.id))
 
                 with OUTBOX_LOCK:
-                    existing_ids = {e.get("id") for e in _EVENTS if e.get("id")}
-                    # Reverse to append oldest first
+                    existing_ids = {e.get("id") for e in EVENTS_STORE if e.get("id")}
+                    # Reverse recent tail + append pending oldest first
                     for se in reversed(saved_events):
-                        if str(se.id) not in existing_ids and isinstance(se.payload, dict):
-                            _EVENTS.append(se.payload)
+                        raw_payload: Any = se.payload
+                        if not isinstance(raw_payload, dict):
+                            logger.debug("restore_skipped_non_dict_payload", outbox_id=str(se.id))
+                            continue
+                        se_payload = cast("dict[str, Any]", raw_payload)
+                        if str(se.id) not in existing_ids:
+                            next_at_ts: float | None = None
+                            if se.next_attempt_at is not None:
+                                next_dt = (
+                                    se.next_attempt_at
+                                    if se.next_attempt_at.tzinfo is not None
+                                    else se.next_attempt_at.replace(tzinfo=UTC)
+                                )
+                                next_at_ts = next_dt.timestamp()
+                            EVENTS_STORE.append(se_payload)
                             outbox_ent = OutboxEntry(
                                 id=str(se.id),
                                 topic=se.topic,
-                                payload=se.payload,
+                                payload=se_payload,
                                 dedup_key=se.dedup_key,
                                 status=se.status,
                                 created_at=se.created_at.timestamp() if se.created_at else time.time(),
+                                next_attempt_at=next_at_ts,
                             )
-                            _OUTBOX.append(outbox_ent)
-                            _OUTBOX_ID_INDEX[outbox_ent.id] = outbox_ent
+                            OUTBOX_STORE.append(outbox_ent)
+                            OUTBOX_ID_INDEX[outbox_ent.id] = outbox_ent
                             if se.dedup_key:
-                                _DEDUP_OUTBOX_INDEX[se.dedup_key] = outbox_ent
-                                if isinstance(se.payload, dict):
-                                    _DEDUP_EVENT_INDEX[se.dedup_key] = se.payload
+                                DEDUP_OUTBOX_INDEX[se.dedup_key] = outbox_ent
+                                DEDUP_EVENT_INDEX[se.dedup_key] = se_payload
                             existing_ids.add(str(se.id))
-                        elif not isinstance(se.payload, dict):
-                            logger.debug("restore_skipped_non_dict_payload", outbox_id=str(se.id))
 
                 logger.info("events_restored_from_db", count=len(saved_events))
 
-            # Restore sites from database into _SITES
+            # Restore sites from database into SITES
             try:
-                from ibvap.api.routes.sites import _SITES
+                from ibvap.api.routes.sites import SITES
 
                 async with sm() as session:
                     sites_res = await session.execute(select(Site))
                     for s in sites_res.scalars():
-                        _SITES[str(s.id)] = {
+                        SITES[str(s.id)] = {
                             "id": str(s.id),
                             "organization_id": str(s.organization_id),
                             "name": s.name,
@@ -597,7 +668,7 @@ async def init_persistence(settings: Settings | None = None) -> None:
                 pass
 
         for cam_id in cameras_to_start:
-            await asyncio.to_thread(_start_camera_worker, cam_id)
+            await asyncio.to_thread(start_camera_worker, cam_id)
 
     except Exception as e:
         logger.error("persistence_initialization_error", error=str(e))

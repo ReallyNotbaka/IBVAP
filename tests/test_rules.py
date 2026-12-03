@@ -94,3 +94,112 @@ def test_tripwire_direction_survives_endpoint_swap() -> None:
     ra = [a.check_tripwire(1, p, t) for p, t in [((0.4, 0.5), 0.0), ((0.6, 0.5), 0.1)]]
     rb = [b.check_tripwire(1, p, t) for p, t in [((0.4, 0.5), 0.0), ((0.6, 0.5), 0.1)]]
     assert (ra[1] != []) == (rb[1] != [])
+
+
+def test_suspicious_pacing_detects_erratic_reversals_and_ignores_linear_walk() -> None:
+    eng = RuleEngine(loiter_seconds=10.0, cooldown_seconds=5.0)
+
+    # Straight walk across frame: zero reversals -> no suspicious_pacing
+    linear_events: list[dict[str, object]] = []
+    for i in range(12):
+        linear_events.extend(eng.check_behavior(1, "person", (0.1 + 0.07 * i, 0.5), float(i) * 0.5))
+    assert linear_events == []
+
+    # Pacing back-and-forth around border fence/checkpost
+    pacing_points = [
+        (0.45, 0.5),
+        (0.55, 0.5),
+        (0.44, 0.5),
+        (0.56, 0.5),
+        (0.45, 0.5),
+        (0.57, 0.5),
+        (0.45, 0.5),
+        (0.56, 0.5),
+        (0.46, 0.5),
+        (0.55, 0.5),
+    ]
+    pacing_events: list[dict[str, object]] = []
+    for i, pt in enumerate(pacing_points):
+        pacing_events.extend(eng.check_behavior(2, "person", pt, float(i) * 0.5))
+    assert any(ev["type"] == "suspicious_pacing" for ev in pacing_events)
+
+
+def test_stopped_vehicle_detects_unattended_vehicle_and_prunes() -> None:
+    eng = RuleEngine(loiter_seconds=10.0, cooldown_seconds=5.0)
+
+    # Stopped person is covered by zone loitering, not stopped_vehicle
+    for i in range(6):
+        assert eng.check_behavior(10, "person", (0.5, 0.5), float(i) * 5.0) == []
+
+    # Stationary vehicle reaching >= 20s triggers stopped_vehicle
+    evs: list[dict[str, object]] = []
+    for i in range(6):
+        evs.extend(eng.check_behavior(11, "car", (0.5, 0.5), float(i) * 5.0))
+    assert len(evs) == 1
+    assert evs[0]["type"] == "stopped_vehicle"
+    assert evs[0]["class_name"] == "car"
+
+    eng.prune_track(11)
+    assert 11 not in eng._behavior_state  # type: ignore[attr-defined]
+
+
+def test_pipeline_emits_suspicious_pacing_alert() -> None:
+    import numpy as np
+
+    from ibvap.core.detector import Detection
+    from ibvap.core.pipeline import MiniPipeline
+    from ibvap.events.outbox import clear_all, list_events
+
+    clear_all()
+    try:
+        xs = [0.42, 0.46, 0.50, 0.54, 0.50, 0.46, 0.42, 0.46, 0.50, 0.54, 0.50, 0.46, 0.42]
+
+        class _PacingDet:
+            model_id = "stub"
+            input_size = 640
+
+            def __init__(self) -> None:
+                self.idx = 0
+
+            def detect(self, frame: np.ndarray, frame_id: int = 0) -> list[Detection]:
+                del frame, frame_id
+                x = xs[min(self.idx, len(xs) - 1)]
+                self.idx += 1
+                return [
+                    Detection(
+                        class_id=0,
+                        class_name="person",
+                        confidence=0.9,
+                        bbox_norm=(x - 0.06, 0.3, x + 0.06, 0.7),
+                        model_id="stub",
+                        runtime="cpu",
+                    )
+                ]
+
+        from ibvap.core.zone_engine import Zone
+
+        pipe = MiniPipeline(camera_id="cam-pace", detector=_PacingDet(), enable_face=False)
+        pipe.zone = Zone(
+            id="zone-pace-off",
+            name="Disabled",
+            polygon=[[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]],
+            enabled=False,
+            fence_type="polygon",
+        )
+        fake_now = {"t": 1000.0}
+        import time as time_mod
+
+        orig_time = time_mod.time
+        time_mod.time = lambda: fake_now["t"]
+        try:
+            frame = np.zeros((120, 160, 3), dtype=np.uint8)
+            for _ in range(len(xs)):
+                pipe.process_frame(frame)
+                fake_now["t"] += 0.5
+        finally:
+            time_mod.time = orig_time
+
+        events = list_events()
+        assert any(e["event_type"] == "suspicious_pacing" for e in events)
+    finally:
+        clear_all()

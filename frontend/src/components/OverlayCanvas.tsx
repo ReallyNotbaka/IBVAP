@@ -8,17 +8,17 @@ export interface Box {
   w: number;
   h: number;
   label: string;
-  confidence?: number;
-  trackId?: string;
-  isAlert?: boolean;
-  isFenceIntrusion?: boolean;
-  targetName?: string;
-  threatLevel?: string;
-  isCritical?: boolean;
-  isPlate?: boolean;
-  plateText?: string;
-  vehicleClass?: string;
-  rawClass?: string;
+  confidence?: number | undefined;
+  trackId?: string | undefined;
+  isAlert?: boolean | undefined;
+  isFenceIntrusion?: boolean | undefined;
+  targetName?: string | undefined;
+  threatLevel?: string | undefined;
+  isCritical?: boolean | undefined;
+  isPlate?: boolean | undefined;
+  plateText?: string | undefined;
+  vehicleClass?: string | undefined;
+  rawClass?: string | undefined;
 }
 
 interface ColorTheme {
@@ -100,9 +100,9 @@ export const OverlayCanvas = memo(function OverlayCanvas({
   showFaces?: boolean;
   showLabels?: boolean;
   showConfidence?: boolean;
-  selectedTrackId?: string | null;
-  interactive?: boolean;
-  onSelectBox?: (box: Box) => void;
+  selectedTrackId?: string | null | undefined;
+  interactive?: boolean | undefined;
+  onSelectBox?: ((box: Box) => void) | undefined;
 }) {
   const activePreset: OverlayPreset =
     preset || (mode === "minimal" ? "clean" : "all");

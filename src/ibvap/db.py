@@ -7,6 +7,7 @@ import os
 import re
 import threading
 from collections.abc import AsyncGenerator
+from typing import Any
 
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import (
@@ -25,7 +26,7 @@ from ibvap.config import Settings
 _ENGINES: dict[str, AsyncEngine] = {}
 _SESSIONMAKERS: dict[str, async_sessionmaker[AsyncSession]] = {}
 _engine_lock = threading.Lock()
-_CURRENT_URL: str | None = None
+_current_url: str | None = None
 
 _SQLITE_FALLBACK_TRUE_VALUES = {"1", "true", "yes", "on"}
 
@@ -40,9 +41,12 @@ def _is_sqlite_url(url: str) -> bool:
     return url.startswith(("sqlite://", "sqlite+aiosqlite://"))
 
 
-def _redact_url(url: str) -> str:
+def redact_url(url: str) -> str:
     """Strip credentials for logs (global constraint: never log secrets)."""
     return re.sub(r"(://[^/]*?):[^/]*?@", r"\1:***@", url)
+
+
+_redact_url = redact_url
 
 
 def _fallback_sqlite_url(settings: Settings | None = None) -> tuple[str, str]:
@@ -60,7 +64,8 @@ def _fallback_sqlite_url(settings: Settings | None = None) -> tuple[str, str]:
     return db_path.as_posix(), f"sqlite+aiosqlite:///{db_path.as_posix()}"
 
 
-def _set_sqlite_pragma(dbapi_connection, connection_record) -> None:
+def _set_sqlite_pragma(dbapi_connection: Any, connection_record: Any) -> None:
+    del connection_record
     cursor = dbapi_connection.cursor()
     try:
         cursor.execute("PRAGMA journal_mode=WAL")
@@ -90,16 +95,16 @@ def get_engine_for_url(
     ``echo``/``pool_size``/``max_overflow`` apply at creation only; a cache
     hit returns the existing engine unchanged.
     """
-    global _CURRENT_URL
+    global _current_url
     cached = _ENGINES.get(url)
     if cached is not None:
         with _engine_lock:
-            _CURRENT_URL = url
+            _current_url = url
         return cached
     with _engine_lock:
         cached = _ENGINES.get(url)
         if cached is not None:
-            _CURRENT_URL = url
+            _current_url = url
             return cached
         if _is_sqlite_url(url):
             engine = create_async_engine(
@@ -119,7 +124,7 @@ def get_engine_for_url(
                 future=True,
             )
         _ENGINES[url] = engine
-        _CURRENT_URL = url
+        _current_url = url
         return engine
 
 
@@ -128,7 +133,7 @@ def get_engine(settings: Settings | None = None) -> AsyncEngine:
         cfg = settings.db
         return get_engine_for_url(cfg.url, echo=cfg.echo, pool_size=cfg.pool_size, max_overflow=cfg.max_overflow)
     with _engine_lock:
-        current = _CURRENT_URL
+        current = _current_url
     if current is not None:
         return get_engine_for_url(current)
     cfg = Settings().db
@@ -141,7 +146,7 @@ def get_sessionmaker(settings: Settings | None = None) -> async_sessionmaker[Asy
         engine = get_engine(settings)
     else:
         with _engine_lock:
-            current = _CURRENT_URL
+            current = _current_url
         if current is not None:
             key = current
             engine = get_engine_for_url(current)
@@ -178,13 +183,13 @@ async def get_session() -> AsyncGenerator[AsyncSession, None]:
 
 
 async def dispose_engine() -> None:
-    global _CURRENT_URL
+    global _current_url
     # Snapshot under lock; dispose outside (never await inside threading.Lock).
     with _engine_lock:
         engines = list(_ENGINES.values())
         _ENGINES.clear()
         _SESSIONMAKERS.clear()
-        _CURRENT_URL = None
+        _current_url = None
     seen: set[int] = set()
     for engine in engines:
         if id(engine) in seen:
@@ -200,7 +205,7 @@ async def init_db(settings: Settings | None = None) -> bool:
     already SQLite or ``IBVAP_DB__ALLOW_SQLITE_FALLBACK=1``; otherwise the
     primary error is re-raised (fail-closed, no silent split-brain).
     """
-    global _CURRENT_URL
+    global _current_url
     from pathlib import Path
 
     import structlog
@@ -219,14 +224,14 @@ async def init_db(settings: Settings | None = None) -> bool:
             cfg_url = settings.db.url
         else:
             with _engine_lock:
-                cfg_url = _CURRENT_URL or Settings().db.url
+                cfg_url = _current_url or Settings().db.url
         if not _is_sqlite_url(cfg_url) and not sqlite_fallback_allowed():
-            logger.error("db_primary_unavailable_no_fallback", error=str(e), db_url=_redact_url(cfg_url))
+            logger.error("db_primary_unavailable_no_fallback", error=str(e), db_url=redact_url(cfg_url))
             raise
         logger.warning(
             "db_primary_unavailable",
             error=str(e),
-            db_url=_redact_url(cfg_url),
+            db_url=redact_url(cfg_url),
             msg="Configured primary database unavailable; falling back to durable SQLite store",
         )
         # Snapshot under lock; dispose outside (never await inside threading.Lock).
@@ -249,7 +254,7 @@ async def init_db(settings: Settings | None = None) -> bool:
                 sm = async_sessionmaker(fallback, expire_on_commit=False, class_=AsyncSession)
                 _SESSIONMAKERS[fallback_url] = sm
             _SESSIONMAKERS[cfg_url] = sm
-            _CURRENT_URL = fallback_url
+            _current_url = fallback_url
 
         async with fallback.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)

@@ -73,7 +73,7 @@ def _load_dotenv_if_runtime() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     _load_dotenv_if_runtime()
-    from ibvap.events.outbox import set_main_event_loop
+    from ibvap.events.outbox import run_outbox_relay_loop, set_main_event_loop
 
     set_main_event_loop(asyncio.get_running_loop())
     # Task 5: honor the injected cfg (placed on app.state by create_app) so
@@ -98,18 +98,22 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             "startup warmup incomplete; continuing without preloaded state",
             exc_info=True,
         )
+    relay_task = asyncio.create_task(run_outbox_relay_loop(interval_seconds=5.0))
     yield
+    relay_task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await relay_task
     set_main_event_loop(None)
     # Task 5: shutdown cleanup — stop camera workers, drain evidence offload, then release DB engine.
     try:
         from ibvap.core.evidence import shutdown_evidence_executor
         from ibvap.core.watchlist import get_watchlist_store
         from ibvap.db import dispose_engine
-        from ibvap.services.stream_worker import _CAMERAS, _stop_worker
+        from ibvap.services.stream_worker import CAMERAS, stop_worker
 
-        for cam_id in list(_CAMERAS):
+        for cam_id in list(CAMERAS):
             try:
-                await asyncio.to_thread(_stop_worker, cam_id)
+                await asyncio.to_thread(stop_worker, cam_id)
             except Exception:
                 logging.getLogger(__name__).warning("worker stop failed", extra={"camera_id": cam_id}, exc_info=True)
         await asyncio.to_thread(get_watchlist_store().flush)
@@ -166,9 +170,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return "-Infinity"
             return value
         if isinstance(value, dict):
-            return {k: _sanitize_for_json(v) for k, v in value.items()}
+            val_dict = cast("dict[Any, Any]", value)
+            return {k: _sanitize_for_json(v) for k, v in val_dict.items()}
         if isinstance(value, (list, tuple)):
-            return [_sanitize_for_json(v) for v in value]
+            seq_vals = cast("list[Any] | tuple[Any, ...]", value)
+            return [_sanitize_for_json(v) for v in seq_vals]
         if isinstance(value, BaseException):
             return str(value)
         return value
@@ -205,9 +211,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # the canonical {"code","message"} detail — never a 500 from unserializable input.
         raw_errors = exc.errors()
         errors = _sanitize_for_json(raw_errors)
-        first = raw_errors[0] if raw_errors else {}
-        loc = ".".join(str(p) for p in first.get("loc", ())) if isinstance(first, dict) else ""
-        msg = first.get("msg", "Validation failed") if isinstance(first, dict) else "Validation failed"
+        first: Any = raw_errors[0] if raw_errors else {}
+        if isinstance(first, dict):
+            first_dict = cast("dict[str, Any]", first)
+            raw_loc: Any = first_dict.get("loc", ())
+            loc_items = cast("tuple[Any, ...] | list[Any]", raw_loc) if isinstance(raw_loc, (list, tuple)) else ()
+            loc = ".".join(str(p) for p in loc_items)
+            msg: Any = first_dict.get("msg", "Validation failed")
+        else:
+            loc = ""
+            msg = "Validation failed"
         message = f"{loc}: {msg}" if loc else str(msg)
         return JSONResponse(
             status_code=422,

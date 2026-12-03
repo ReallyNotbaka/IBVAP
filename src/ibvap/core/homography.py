@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import threading
-from typing import Any
+from typing import Any, cast
 
 import cv2
 import numpy as np
@@ -41,9 +41,9 @@ class HomographyProjector:
                 raise ValueError("Homography matrix must be a finite 3x3 array")
             if abs(float(np.linalg.det(h_arr))) <= 1e-9:
                 raise ValueError("Homography matrix is singular")
-            self.H: np.ndarray | None = h_arr
+            self.H: np.ndarray | None = h_arr  # pyright: ignore[reportConstantRedefinition]
         else:
-            self.H = None
+            self.H = None  # pyright: ignore[reportConstantRedefinition]
 
     @classmethod
     def from_calibration_points(
@@ -69,7 +69,10 @@ class HomographyProjector:
             raise ValueError("Calibration points must be finite 2D coordinates")
         # Task 5 (RANSAC-side): robust estimation over all 4-8 correspondences.
         # With exactly 4 points RANSAC coincides with the direct solution.
-        h_matrix, mask = cv2.findHomography(src, dst, cv2.RANSAC, 5.0)
+        h_matrix, mask = cast(
+            "tuple[np.ndarray | None, np.ndarray | None]",
+            cv2.findHomography(src, dst, cv2.RANSAC, 5.0),
+        )
         if h_matrix is None:
             raise ValueError("Failed to compute valid homography matrix from points")
         if mask is not None and int(mask.sum()) < 4:
@@ -81,7 +84,7 @@ class HomographyProjector:
         """Project footpoint (bottom-center of bounding box) to ground (x_m, y_m, distance_m, bearing_deg)."""
         if len(bbox_norm) < 4:
             return {"x_m": 0.0, "y_m": 0.0, "distance_m": 0.0, "bearing_deg": 0.0}
-        x1, y1, x2, y2 = bbox_norm[:4]
+        x1, _y1, x2, y2 = bbox_norm[:4]
         u = float((x1 + x2) / 2.0)
         v = float(y2)  # Bottom of bounding box = ground contact point
         if not (math.isfinite(u) and math.isfinite(v)):

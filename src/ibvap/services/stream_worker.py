@@ -16,7 +16,7 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlparse
 
 import av
@@ -29,26 +29,32 @@ from ibvap.core.anpr import ANPRPipeline, get_sightings_store
 from ibvap.core.camera_state import CameraState, CameraStateMachine
 from ibvap.core.credentials import build_authenticated_url, decrypt_secret
 from ibvap.core.jail import (
-    _clean_file_path,
-    _file_jail_roots,
+    clean_file_path,
+    file_jail_roots,
 )
 from ibvap.core.model_manager import get_shared_detector_handle
-from ibvap.core.night import NightDetector
+from ibvap.core.night import NightDetector, NightResult
 from ibvap.core.ocr_worker import (
     ANPR_DISPLAY_CONFIDENCE,
-    _match_vehicle_track,
-    _select_plate_detections,
+    match_vehicle_track,
+    select_plate_detections,
 )
-from ibvap.core.pipeline import MiniPipeline
+from ibvap.core.pipeline import MiniPipeline, attach_frame_evidence
 from ibvap.core.probe import normalize_mjpeg_url
 from ibvap.core.ssrf import (
-    _DEFAULT_ALLOWED_PORTS,
+    DEFAULT_ALLOWED_PORTS,
     SSRFError,
     SSRFPolicy,
     pin_stream_url,
 )
 from ibvap.core.watchlist import get_watchlist_store
 from ibvap.core.zone_engine import DEFAULT_ZONE, Zone
+
+_AV: Any = av
+_AV_ERROR: Any = getattr(_AV, "error", None)
+_AV_EOF_ERROR: type[BaseException] = getattr(_AV_ERROR, "EOFError", EOFError)
+_AV_INVALID_DATA_ERROR: type[BaseException] = getattr(_AV_ERROR, "InvalidDataError", ValueError)
+_AV_CORRUPT_DATA_ERROR: type[BaseException] = getattr(_AV_ERROR, "CorruptDataError", ValueError)
 
 if sys.platform == "win32":
     with contextlib.suppress(Exception):
@@ -130,6 +136,53 @@ def get_stream_context(camera_id: str) -> CameraStreamContext | None:
     )
 
 
+def maybe_emit_night_movement_event(
+    camera_id: str,
+    stream_epoch: int,
+    night: NightResult,
+    frame: np.ndarray | None,
+    now_ts: float,
+    last_alert_ts: float,
+    cooldown_seconds: float = 15.0,
+    model_id: str = "night_detector",
+) -> tuple[dict[str, Any] | None, float]:
+    """Emit a debounced night_movement alert + evidence on sustained stationary night motion."""
+    if not night.is_night or night.confidence < 0.7 or night.camera_motion >= 0.15:
+        return None, last_alert_ts
+    if last_alert_ts > 0.0 and (now_ts - last_alert_ts) < cooldown_seconds:
+        return None, last_alert_ts
+
+    from ibvap.events.outbox import transactional_write
+
+    pct_area = round(night.motion_area * 100.0, 2)
+    event: dict[str, Any] = {
+        "camera_id": camera_id,
+        "stream_epoch": stream_epoch,
+        "event_type": "night_movement",
+        "track_id": None,
+        "confidence": float(night.confidence),
+        "model_id": model_id,
+        "explanation": {
+            "rule": "night_movement",
+            "observed": (
+                f"sustained low-light movement ({pct_area}% frame area, "
+                f"persistence {night.motion_persistence}, {night.illumination_score} lux)"
+            ),
+            "threshold": "night confidence >= 0.70 (persistence >= 3, camera_motion < 0.15)",
+            "illumination_score": night.illumination_score,
+            "motion_area": night.motion_area,
+            "motion_persistence": night.motion_persistence,
+            "camera_motion": night.camera_motion,
+            "limitation": night.limitation,
+        },
+    }
+    attach_frame_evidence(event, frame)
+    bucket = int(now_ts // max(1.0, cooldown_seconds))
+    dedup = f"{camera_id}:night_movement:{stream_epoch}:{bucket}"
+    transactional_write(event, dedup_key=dedup)
+    return event, now_ts
+
+
 def _policy_from_request(allowlist: list[str] | None) -> SSRFPolicy:
     # Trust boundary: an explicitly passed allowlist REPLACES the global
     # settings (server-trusted per-site isolation; see
@@ -149,7 +202,7 @@ def _policy_from_request(allowlist: list[str] | None) -> SSRFPolicy:
     return SSRFPolicy(
         allowed_schemes=frozenset({"rtsp", "rtsps", "http", "https"}),
         allowed_hosts=None,
-        allowed_ports=_DEFAULT_ALLOWED_PORTS,
+        allowed_ports=DEFAULT_ALLOWED_PORTS,
         site_cidr_allowlist=tuple(nets),
     )
 
@@ -158,9 +211,9 @@ def _resync_epoch_if_bumped(
     cam_epoch: int,
     pipeline: MiniPipeline,
     *,
-    track_plates: dict,
-    ocr_last_submitted: dict,
-    pending_ocr: list,
+    track_plates: dict[Any, Any],
+    ocr_last_submitted: dict[Any, Any],
+    pending_ocr: list[Any],
     plate_cache: dict[str, Any],
 ) -> bool:
     """Resync pipeline + worker OCR state to a bumped stream epoch.
@@ -187,10 +240,10 @@ def _resync_epoch_if_bumped(
 
 
 def _drain_ocr_futures(
-    pending_ocr: list,
+    pending_ocr: list[Any],
     timeout: float = 5.0,
     now: float | None = None,
-) -> tuple[list, int]:
+) -> tuple[list[Any], int]:
     """Non-blocking drain of pending OCR futures (hot path must not stall).
 
     Per iteration: done futures resolve in submission order (CancelledError /
@@ -201,12 +254,12 @@ def _drain_ocr_futures(
     still bounds it, and wedged entries cannot clog it past ``timeout``.
     ``now`` is injectable for tests. Returns (results, timeouts).
     """
-    results: list = []
+    results: list[Any] = []
     timeouts = 0
     if not pending_ocr:
         return results, timeouts
     now_mono = time.monotonic() if now is None else now
-    keep: list = []
+    keep: list[Any] = []
     for future in list(pending_ocr):
         if future.done():
             try:
@@ -305,14 +358,17 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
         max_face_size=640,
         skip_face_without_person=True,
     )
-    saved_fence = cam.get("fence")
-    if isinstance(saved_fence, dict) and isinstance(saved_fence.get("polygon"), list) and saved_fence["polygon"]:
-        f_type = str(saved_fence.get("fence_type", "line" if len(saved_fence["polygon"]) == 2 else "polygon"))
+    saved_fence: Any = cam.get("fence")
+    saved_fence_dict = cast("dict[str, Any]", saved_fence) if isinstance(saved_fence, dict) else None
+    raw_polygon: Any = saved_fence_dict.get("polygon") if saved_fence_dict is not None else None
+    if saved_fence_dict is not None and isinstance(raw_polygon, list) and raw_polygon:
+        polygon_list = cast("list[list[float]]", raw_polygon)
+        f_type = str(saved_fence_dict.get("fence_type", "line" if len(polygon_list) == 2 else "polygon"))
         pipeline.zone = Zone(
             id=f"zone-{camera_id[:8]}",
-            name=str(saved_fence.get("name", "User line fence" if f_type == "line" else "User fence")),
-            polygon=saved_fence["polygon"],
-            enabled=bool(saved_fence.get("enabled", True)),
+            name=str(saved_fence_dict.get("name", "User line fence" if f_type == "line" else "User fence")),
+            polygon=polygon_list,
+            enabled=bool(saved_fence_dict.get("enabled", True)),
             fence_type=f_type,
         )
     else:
@@ -457,11 +513,12 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
 
     last_night_result = None
     last_night_time = 0.0
+    last_night_alert_ts = 0.0
     night_thumb_buf = np.empty((180, 320, 3), dtype=np.uint8)
 
     def analyze() -> None:
         nonlocal analysis_frame, analysis_fps_counter, last_analysis_fps, last_analysis_fps_calc
-        nonlocal last_inference_ms, last_night_result, last_night_time, anpr_frame_number
+        nonlocal last_inference_ms, last_night_result, last_night_time, last_night_alert_ts, anpr_frame_number
         nonlocal ocr_timeouts
         while not stop.is_set():
             if not analysis_ready.wait(timeout=0.5):
@@ -477,6 +534,10 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                 if analysis_reset.is_set():
                     analysis_reset.clear()
                     pipeline.reset_epoch(pipeline.stream_epoch)
+                    night_detector.reset()
+                    last_night_result = None
+                    last_night_time = 0.0
+                    last_night_alert_ts = 0.0
                     track_plates.clear()
                     ocr_last_submitted.clear()
                     for future in pending_ocr:
@@ -490,14 +551,18 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                 # Task 3 fix R1: epoch poll FIRST — a bumped first new-epoch
                 # frame must not run OCR-drain/process_frame/submit with stale
                 # latches, else old-epoch votes apply then get discarded.
-                _resync_epoch_if_bumped(
+                if _resync_epoch_if_bumped(
                     cam.get("stream_epoch", 0),
                     pipeline,
                     track_plates=track_plates,
                     ocr_last_submitted=ocr_last_submitted,
                     pending_ocr=pending_ocr,
                     plate_cache=plate_cache,
-                )
+                ):
+                    night_detector.reset()
+                    last_night_result = None
+                    last_night_time = 0.0
+                    last_night_alert_ts = 0.0
 
                 # Non-blocking drain: done resolve, wedged-by-age reaped+counted,
                 # young-pending retained. Never stalls analyze() on OCR latency.
@@ -570,7 +635,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                     ]
                     if vehicle_detections:
                         matched_ids = {
-                            id(detection): _match_vehicle_track(detection["bbox_norm"], pipeline.last_tracks)
+                            id(detection): match_vehicle_track(detection["bbox_norm"], pipeline.last_tracks)
                             for detection in vehicle_detections
                         }
                         ocr_detection_ids = {
@@ -649,7 +714,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                     for d in pipeline.last_detections
                     if d.get("class_name") in {"car", "truck", "bus", "motorcycle"}
                 ]
-                cache_reused = _select_plate_detections(
+                cache_reused = select_plate_detections(
                     plate_detections, plate_cache["detections"], plate_cache["at_mono"], time.monotonic(), vehicle_boxes
                 )
                 plate_detections = [d for d in cache_reused if d.get("text")]
@@ -696,6 +761,15 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                     cv2.resize(current, (320, 180), dst=night_thumb_buf, interpolation=cv2.INTER_NEAREST)
                     last_night_result = night_detector.update(night_thumb_buf, timestamp=now_ts)
                     last_night_time = now_ts
+                    _, last_night_alert_ts = maybe_emit_night_movement_event(
+                        camera_id,
+                        int(cam.get("stream_epoch", 0)),
+                        last_night_result,
+                        current,
+                        now_ts=now_ts,
+                        last_alert_ts=last_night_alert_ts,
+                        model_id=getattr(pipeline, "model_id", "night_detector"),
+                    )
                 night = last_night_result
 
                 if not stop.is_set() and camera_id in _CAMERAS:
@@ -719,10 +793,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                                     bool(getattr(pipeline.zone, "enabled", True))
                                     and pipeline.zone.id != DEFAULT_ZONE.id
                                     and track.class_name in {"person", "car", "truck", "bus", "motorcycle"}
-                                    and (
-                                        track.track_id in getattr(pipeline, "_active_line_intruders", set())
-                                        or getattr(track, "is_intrusion", False)
-                                    )
+                                    and (track.track_id in pipeline.active_line_intruders or track.is_intrusion)
                                 ),
                             }
                             for track in pipeline.last_tracks
@@ -742,6 +813,8 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                             "is_night": night.is_night,
                             "illumination_score": night.illumination_score,
                             "motion_area": night.motion_area,
+                            "motion_persistence": night.motion_persistence,
+                            "camera_motion": night.camera_motion,
                             "confidence": night.confidence,
                             "limitation": night.limitation,
                         },
@@ -766,10 +839,10 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
     analysis_thread.start()
 
     if is_file_source:
-        file_path_str = _clean_file_path(endpoint)
+        file_path_str = clean_file_path(endpoint)
         p = Path(file_path_str)
         if not p.is_absolute():
-            for r in _file_jail_roots():
+            for r in file_jail_roots():
                 sub = (r / p).resolve()
                 if sub.exists():
                     file_path_str = str(sub)
@@ -853,7 +926,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
 
                             try:
                                 frame = next(frame_iter)
-                            except (StopIteration, av.error.EOFError):  # pyright: ignore[reportAttributeAccessIssue] # av.error exists at runtime; missing from pyright stubs
+                            except (StopIteration, _AV_EOF_ERROR):
                                 break
                             # decode() of the video-only stream yields VideoFrames;
                             # the guard narrows the stub union (Video|Audio|Subtitle).
@@ -900,7 +973,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                             elif sleep_time < -0.2:
                                 next_frame_time = now
 
-                    except (av.error.EOFError, av.error.InvalidDataError):  # pyright: ignore[reportAttributeAccessIssue] # av.error exists at runtime; missing from pyright stubs
+                    except (_AV_EOF_ERROR, _AV_INVALID_DATA_ERROR):
                         pass
                     except Exception:
                         decode_errors += 1
@@ -1001,12 +1074,13 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
         sm = _STATE_MACHINES.get(camera_id)
         if (sm and sm.is_disabled()) or cam.get("desired_state") == "DISABLED":
             break
-        container = None
+        container: Any = None
         try:
             pinned_endpoint, _ = pin_stream_url(endpoint, stream_policy, timeout=2.0)
             conn_endpoint = _connect_endpoint({**cam, "endpoint": pinned_endpoint, "_raw_endpoint": pinned_endpoint})
-            container = av.open(conn_endpoint, **open_kwargs)
-            stream = next((s for s in container.streams if s.type == "video"), None)
+            container = _AV.open(conn_endpoint, **open_kwargs)
+            streams_iter: Any = container.streams
+            stream: Any = next((s for s in streams_iter if s.type == "video"), None)
             if stream is None:
                 raise RuntimeError("No video stream")
             sm = _STATE_MACHINES.get(camera_id)
@@ -1020,7 +1094,8 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
             cam["observed_state"] = "STREAMING"
             reconnect_delay = 0.3
 
-            for packet in container.demux(stream):
+            demux_iter: Any = container.demux(stream)
+            for packet in demux_iter:
                 if stop.is_set():
                     break
 
@@ -1076,8 +1151,8 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                             continue
 
                 try:
-                    frames = packet.decode()
-                except (av.error.InvalidDataError, av.error.CorruptDataError):  # pyright: ignore[reportAttributeAccessIssue]
+                    frames: list[Any] = list(packet.decode())
+                except (_AV_INVALID_DATA_ERROR, _AV_CORRUPT_DATA_ERROR):
                     decode_errors += 1
                     continue
                 except Exception:
@@ -1087,7 +1162,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                 for frame in frames:
                     if stop.is_set():
                         break
-                    image = frame.to_ndarray(format="bgr24")
+                    image: np.ndarray = np.asarray(frame.to_ndarray(format="bgr24"))
 
                     if not is_valid_jpeg:
                         _schedule_preview(image, 70)
@@ -1249,3 +1324,32 @@ def _restart_camera_worker(camera_id: str) -> None:
 def _is_file_camera(camera_id: str) -> bool:
     cam = _CAMERAS.get(camera_id)
     return bool(cam and (cam.get("source_type") == "video_footage" or cam.get("protocol") == "file"))
+
+
+MJPEG_BOUNDARY = _MJPEG_BOUNDARY
+MJPEG_CT = _MJPEG_CT
+MJPEG_SEP = _MJPEG_SEP
+MJPEG_END = _MJPEG_END
+CAMERAS = _CAMERAS
+STATE_MACHINES = _STATE_MACHINES
+HEALTH = _HEALTH
+WORKERS = _WORKERS
+FRAMES = _FRAMES
+FRAME_VERSIONS = _FRAME_VERSIONS
+FRAME_CONDITIONS = _FRAME_CONDITIONS
+STREAM_CLIENT_COUNT = _STREAM_CLIENT_COUNT
+STREAM_SUBSCRIBERS = _STREAM_SUBSCRIBERS
+STREAM_SUBSCRIBERS_LOCK = _STREAM_SUBSCRIBERS_LOCK
+OBSERVATIONS = _OBSERVATIONS
+ACTIVE_PIPELINES = _ACTIVE_PIPELINES
+PLAYBACK = _PLAYBACK
+PLAYBACK_LOCK = _PLAYBACK_LOCK
+camera_worker = _camera_worker
+connect_endpoint = _connect_endpoint
+policy_from_request = _policy_from_request
+notify_stream_subscribers = _notify_stream_subscribers
+release_pipeline = _release_pipeline
+start_camera_worker = _start_camera_worker
+stop_worker = _stop_worker
+restart_camera_worker = _restart_camera_worker
+is_file_camera = _is_file_camera

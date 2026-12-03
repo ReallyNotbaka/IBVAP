@@ -147,13 +147,13 @@ def save_frame_evidence(
 
 def _write_frame_evidence(
     event_id: str,
-    frame: np.ndarray,
+    frame: np.ndarray | None,
     bbox_norm: tuple[float, float, float, float] | list[float] | None,
     output_dir: str | Path,
 ) -> tuple[str | None, str | None]:
     """Encode + write snapshot/crop JPEGs atomically. No eviction (caller amortizes)."""
     validate_event_id(event_id)
-    if frame is None or getattr(frame, "size", 0) == 0 or len(getattr(frame, "shape", ())) < 2:
+    if frame is None or frame.size == 0 or len(frame.shape) < 2:
         return None, None
 
     out_dir = Path(output_dir)
@@ -259,7 +259,7 @@ def get_evidence_dropped() -> int:
 
 def submit_frame_evidence(
     event_id: str,
-    frame: np.ndarray,
+    frame: np.ndarray | None,
     bbox_norm: tuple[float, float, float, float] | list[float] | None = None,
     output_dir: str | Path = "data/evidence",
 ) -> tuple[str | None, str | None]:
@@ -271,7 +271,7 @@ def submit_frame_evidence(
     private copy so caller buffer reuse cannot tear the JPEG.
     """
     validate_event_id(event_id)
-    if frame is None or getattr(frame, "size", 0) == 0 or len(getattr(frame, "shape", ())) < 2:
+    if frame is None or frame.size == 0 or len(frame.shape) < 2:
         return None, None
     out_dir = Path(output_dir)
     snap_rel = str(out_dir / f"{event_id}_snap.jpg")

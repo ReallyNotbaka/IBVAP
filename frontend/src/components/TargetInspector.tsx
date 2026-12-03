@@ -13,8 +13,8 @@ import {
 
 export interface TargetInspectorProps {
   box: Box;
-  thumbnail?: string | null;
-  style?: CSSProperties;
+  thumbnail?: string | null | undefined;
+  style?: CSSProperties | undefined;
   onClose: () => void;
   onPutOnWatchlist: () => void;
 }
@@ -47,14 +47,14 @@ export const TargetInspector = memo(function TargetInspector({
   if (!plateText) {
     if (isPlate) {
       const m = box.label.match(/NUMBER PLATE:\s*([^\s]+)/i);
-      if (m) {
+      if (m?.[1]) {
         plateText = m[1];
       } else if (box.label && box.label.toUpperCase() !== "NUMBER PLATE") {
         plateText = box.label;
       }
     } else {
       const m = box.label.match(/\[([A-Z0-9]+)\]/i);
-      if (m) plateText = m[1];
+      if (m?.[1]) plateText = m[1];
     }
   }
 

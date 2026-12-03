@@ -16,13 +16,13 @@ from cryptography.fernet import Fernet, InvalidToken
 
 _ENV_KEY: Final = "IBVAP_CREDENTIAL_KEY"
 
-_FERNET_CACHE: Fernet | None = None
-_FERNET_CACHE_KEY: str | None = None
+_fernet_cache: Fernet | None = None
+_fernet_cache_key: str | None = None
 _FERNET_LOCK = threading.Lock()
 
 
 def _get_fernet() -> Fernet:
-    global _FERNET_CACHE, _FERNET_CACHE_KEY
+    global _fernet_cache, _fernet_cache_key
     raw = os.getenv(_ENV_KEY)
     if not raw:
         raise RuntimeError(
@@ -33,8 +33,8 @@ def _get_fernet() -> Fernet:
     candidate = raw.strip()
     # Reuse cached instance when env key unchanged (avoids per-request Fernet setup).
     with _FERNET_LOCK:
-        if _FERNET_CACHE is not None and candidate == _FERNET_CACHE_KEY:
-            return _FERNET_CACHE
+        if _fernet_cache is not None and candidate == _fernet_cache_key:
+            return _fernet_cache
     try:
         Fernet(candidate.encode())
         key = candidate.encode()
@@ -48,8 +48,8 @@ def _get_fernet() -> Fernet:
             raise ValueError("IBVAP_CREDENTIAL_KEY must be a valid Fernet key or 32-byte secret") from exc
     fernet = Fernet(key)
     with _FERNET_LOCK:
-        _FERNET_CACHE = fernet
-        _FERNET_CACHE_KEY = candidate
+        _fernet_cache = fernet
+        _fernet_cache_key = candidate
     return fernet
 
 

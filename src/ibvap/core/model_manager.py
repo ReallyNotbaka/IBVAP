@@ -346,8 +346,8 @@ class ModelDownloadManager:
 
 # Global singleton instances
 _GLOBAL_DETECTOR_HANDLE: ThreadSafeDetectorHandle | None = None
-_GLOBAL_MODEL_REGISTRY: ModelRegistry | None = None
-_GLOBAL_DOWNLOAD_MANAGER: ModelDownloadManager | None = None
+_global_model_registry: ModelRegistry | None = None
+_global_download_manager: ModelDownloadManager | None = None
 
 
 # Guards singleton initialization across concurrent threads.
@@ -355,21 +355,21 @@ _SHARED_HANDLE_LOCK = threading.Lock()
 
 
 def get_model_registry() -> ModelRegistry:
-    global _GLOBAL_MODEL_REGISTRY
-    if _GLOBAL_MODEL_REGISTRY is None:
+    global _global_model_registry
+    if _global_model_registry is None:
         with _SHARED_HANDLE_LOCK:
-            if _GLOBAL_MODEL_REGISTRY is None:
-                _GLOBAL_MODEL_REGISTRY = ModelRegistry()
-    return _GLOBAL_MODEL_REGISTRY
+            if _global_model_registry is None:
+                _global_model_registry = ModelRegistry()
+    return _global_model_registry
 
 
 def get_download_manager() -> ModelDownloadManager:
-    global _GLOBAL_DOWNLOAD_MANAGER
-    if _GLOBAL_DOWNLOAD_MANAGER is None:
+    global _global_download_manager
+    if _global_download_manager is None:
         with _SHARED_HANDLE_LOCK:
-            if _GLOBAL_DOWNLOAD_MANAGER is None:
-                _GLOBAL_DOWNLOAD_MANAGER = ModelDownloadManager()
-    return _GLOBAL_DOWNLOAD_MANAGER
+            if _global_download_manager is None:
+                _global_download_manager = ModelDownloadManager()
+    return _global_download_manager
 
 
 def get_shared_detector_handle() -> ThreadSafeDetectorHandle:
@@ -383,7 +383,7 @@ def get_shared_detector_handle() -> ThreadSafeDetectorHandle:
                 p = Path("models/yolo26n.onnx")
                 initial = ONNXDetectorProvider(str(p)) if p.exists() else MockPersonDetector(model_id="yolo26n")
                 handle = ThreadSafeDetectorHandle(initial, active_model_name="yolo26n")
-                _GLOBAL_DETECTOR_HANDLE = handle
+                _GLOBAL_DETECTOR_HANDLE = handle  # pyright: ignore[reportConstantRedefinition]
     return handle
 
 

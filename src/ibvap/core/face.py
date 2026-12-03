@@ -18,7 +18,7 @@ import cv2
 import numpy as np
 
 from ibvap.config import AppConfig, Settings
-from ibvap.models import Base  # noqa: F401 - ensure DB import side-effect
+from ibvap.models import Base  # noqa: F401  # pyright: ignore[reportUnusedImport] - ensure DB import side-effect
 
 
 @dataclass(frozen=True)
@@ -248,8 +248,10 @@ class FaceDetector:
 
         p = pathlib.Path(model_path)
         if p.exists() and hasattr(cv2, "FaceDetectorYN"):
-            if hasattr(cv2, "utils") and hasattr(cv2.utils, "logging"):
-                cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)  # pyright: ignore[reportAttributeAccessIssue] # cv2.utils.logging exists at runtime; missing from pyright stubs
+            cv_utils: Any = getattr(cv2, "utils", None)
+            cv_log: Any = getattr(cv_utils, "logging", None)
+            if cv_log is not None:
+                cv_log.setLogLevel(cv_log.LOG_LEVEL_ERROR)
             try:
                 backend = cv2.dnn.DNN_BACKEND_OPENCV
                 use_opencl = (
@@ -282,9 +284,11 @@ class FaceDetector:
 
     @property
     def _safe_lock(self) -> threading.Lock:
-        if not hasattr(self, "_lock") or self._lock is None:
-            self._lock = threading.Lock()
-        return self._lock
+        lock: threading.Lock | None = getattr(self, "_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._lock = lock
+        return lock
 
     def detect(self, frame: np.ndarray) -> list[FaceDetection]:
         """Detect faces in frame and return normalized bounding boxes and quality metrics."""
@@ -378,8 +382,10 @@ class FaceRecognizer:
 
         p = pathlib.Path(model_path)
         if p.exists() and hasattr(cv2, "FaceRecognizerSF"):
-            if hasattr(cv2, "utils") and hasattr(cv2.utils, "logging"):
-                cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)  # pyright: ignore[reportAttributeAccessIssue] # cv2.utils.logging exists at runtime; missing from pyright stubs
+            cv_utils: Any = getattr(cv2, "utils", None)
+            cv_log: Any = getattr(cv_utils, "logging", None)
+            if cv_log is not None:
+                cv_log.setLogLevel(cv_log.LOG_LEVEL_ERROR)
             try:
                 self._recognizer = cv2.FaceRecognizerSF.create(str(p), "")
             except Exception:
@@ -387,9 +393,11 @@ class FaceRecognizer:
 
     @property
     def _safe_lock(self) -> threading.Lock:
-        if not hasattr(self, "_lock") or self._lock is None:
-            self._lock = threading.Lock()
-        return self._lock
+        lock: threading.Lock | None = getattr(self, "_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._lock = lock
+        return lock
 
     def align_crop(self, frame: np.ndarray, face_row: np.ndarray | FaceDetection) -> np.ndarray:
         """Warp and align detected face to standard 112x112 portrait using 5 landmarks."""

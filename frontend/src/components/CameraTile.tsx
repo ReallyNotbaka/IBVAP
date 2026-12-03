@@ -29,13 +29,13 @@ import {
 } from "./TacticalVisionFilters";
 
 export interface TargetInspectData {
-  trackId?: string;
+  trackId?: string | undefined;
   label: string;
-  confidence?: number;
-  thumbnail?: string | null;
-  targetType?: "face" | "plate";
-  plateNumber?: string;
-  vehicleClass?: string;
+  confidence?: number | undefined;
+  thumbnail?: string | null | undefined;
+  targetType?: "face" | "plate" | undefined;
+  plateNumber?: string | undefined;
+  vehicleClass?: string | undefined;
 }
 
 // One video tile. <img> shows MJPEG from GET /cameras/{id}/stream,
@@ -96,22 +96,22 @@ export const CameraTile = memo(function CameraTile({
   onSelectCamera,
 }: {
   camera: Camera;
-  preset?: OverlayPreset;
-  showPeople?: boolean;
-  showFaces?: boolean;
-  showLabels?: boolean;
-  showConfidence?: boolean;
-  mode?: "minimal" | "operational" | "analytics";
-  isSolo?: boolean;
-  onSolo?: () => void;
-  onInspectTarget?: (target: TargetInspectData) => void;
-  onStopped?: () => void;
-  fencePoints?: [number, number][];
-  showFence?: boolean;
-  fenceDrawing?: boolean;
-  onFencePoint?: (point: [number, number]) => void;
-  onRemoveFencePoint?: (index: number) => void;
-  onSelectCamera?: () => void;
+  preset?: OverlayPreset | undefined;
+  showPeople?: boolean | undefined;
+  showFaces?: boolean | undefined;
+  showLabels?: boolean | undefined;
+  showConfidence?: boolean | undefined;
+  mode?: "minimal" | "operational" | "analytics" | undefined;
+  isSolo?: boolean | undefined;
+  onSolo?: (() => void) | undefined;
+  onInspectTarget?: ((target: TargetInspectData) => void) | undefined;
+  onStopped?: (() => void) | undefined;
+  fencePoints?: [number, number][] | undefined;
+  showFence?: boolean | undefined;
+  fenceDrawing?: boolean | undefined;
+  onFencePoint?: ((point: [number, number]) => void) | undefined;
+  onRemoveFencePoint?: ((index: number) => void) | undefined;
+  onSelectCamera?: (() => void) | undefined;
 }) {
   const qc = useQueryClient();
   const fenceGlowId = `fence-line-glow-${useId().replace(/:/g, "")}`;
@@ -654,13 +654,13 @@ export const CameraTile = memo(function CameraTile({
     if (!plateText) {
       if (isPlate) {
         const m = activeSelectedBox.label.match(/NUMBER PLATE:\s*([^\s]+)/i);
-        if (m) plateText = m[1];
+        if (m?.[1]) plateText = m[1];
         else if (activeSelectedBox.label && activeSelectedBox.label.toUpperCase() !== "NUMBER PLATE") {
           plateText = activeSelectedBox.label;
         }
       } else {
         const m = activeSelectedBox.label.match(/\[([A-Z0-9]+)\]/i);
-        if (m) plateText = m[1];
+        if (m?.[1]) plateText = m[1];
       }
     }
 
@@ -937,32 +937,37 @@ export const CameraTile = memo(function CameraTile({
                 </filter>
               </defs>
 
-              {fenceDrawing && hoverCoords && fencePoints.length >= 1 && (
-                <>
-                  <line
-                    x1={fencePoints[fencePoints.length - 1][0] * 100}
-                    y1={fencePoints[fencePoints.length - 1][1] * 100}
-                    x2={hoverCoords[0] * 100}
-                    y2={hoverCoords[1] * 100}
-                    stroke="#facc15"
-                    strokeWidth="1.5"
-                    strokeDasharray="2,2"
-                    opacity="0.75"
-                  />
-                  {fencePoints.length >= 2 && (
+              {(() => {
+                const lastPt = fencePoints[fencePoints.length - 1];
+                const p0 = fencePoints[0];
+                if (!fenceDrawing || !hoverCoords || !lastPt) return null;
+                return (
+                  <>
                     <line
-                      x1={hoverCoords[0] * 100}
-                      y1={hoverCoords[1] * 100}
-                      x2={fencePoints[0][0] * 100}
-                      y2={fencePoints[0][1] * 100}
+                      x1={lastPt[0] * 100}
+                      y1={lastPt[1] * 100}
+                      x2={hoverCoords[0] * 100}
+                      y2={hoverCoords[1] * 100}
                       stroke="#facc15"
-                      strokeWidth="1"
-                      strokeDasharray="3,3"
-                      opacity="0.4"
+                      strokeWidth="1.5"
+                      strokeDasharray="2,2"
+                      opacity="0.75"
                     />
-                  )}
-                </>
-              )}
+                    {fencePoints.length >= 2 && p0 && (
+                      <line
+                        x1={hoverCoords[0] * 100}
+                        y1={hoverCoords[1] * 100}
+                        x2={p0[0] * 100}
+                        y2={p0[1] * 100}
+                        stroke="#facc15"
+                        strokeWidth="1"
+                        strokeDasharray="3,3"
+                        opacity="0.4"
+                      />
+                    )}
+                  </>
+                );
+              })()}
 
               {fencePoints.length >= 3 && (
                 <polygon
@@ -974,30 +979,35 @@ export const CameraTile = memo(function CameraTile({
                 />
               )}
 
-              {fencePoints.length === 2 && (
-                <g>
-                  <line
-                    x1={fencePoints[0][0] * 100}
-                    y1={fencePoints[0][1] * 100}
-                    x2={fencePoints[1][0] * 100}
-                    y2={fencePoints[1][1] * 100}
-                    stroke={fenceDrawing ? "#facc15" : "#a855f7"}
-                    strokeWidth="2.5"
-                    filter={`url(#${fenceGlowId})`}
-                  />
-                  <text
-                    x={((fencePoints[0][0] + fencePoints[1][0]) / 2) * 100}
-                    y={((fencePoints[0][1] + fencePoints[1][1]) / 2) * 100 - 2}
-                    fill={fenceDrawing ? "#fef08a" : "#e9d5ff"}
-                    fontSize="2.2"
-                    fontWeight="700"
-                    textAnchor="middle"
-                    fontFamily="ui-monospace, Consolas, monospace"
-                  >
-                    TRIPWIRE LINE
-                  </text>
-                </g>
-              )}
+              {(() => {
+                const fp0 = fencePoints[0];
+                const fp1 = fencePoints[1];
+                if (fencePoints.length !== 2 || !fp0 || !fp1) return null;
+                return (
+                  <g>
+                    <line
+                      x1={fp0[0] * 100}
+                      y1={fp0[1] * 100}
+                      x2={fp1[0] * 100}
+                      y2={fp1[1] * 100}
+                      stroke={fenceDrawing ? "#facc15" : "#a855f7"}
+                      strokeWidth="2.5"
+                      filter={`url(#${fenceGlowId})`}
+                    />
+                    <text
+                      x={((fp0[0] + fp1[0]) / 2) * 100}
+                      y={((fp0[1] + fp1[1]) / 2) * 100 - 2}
+                      fill={fenceDrawing ? "#fef08a" : "#e9d5ff"}
+                      fontSize="2.2"
+                      fontWeight="700"
+                      textAnchor="middle"
+                      fontFamily="ui-monospace, Consolas, monospace"
+                    >
+                      TRIPWIRE LINE
+                    </text>
+                  </g>
+                );
+              })()}
 
               {fencePoints.map(([x, y], idx) => (
                 <g key={idx}>

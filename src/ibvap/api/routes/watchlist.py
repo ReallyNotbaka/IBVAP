@@ -7,7 +7,7 @@ import base64
 import threading
 import time
 import uuid
-from typing import Any
+from typing import Any, cast
 
 import cv2
 import numpy as np
@@ -86,7 +86,7 @@ def list_watchlist(
     offset: int = Query(0, ge=0),
 ) -> WatchlistResponse:
     store = get_watchlist_store()
-    items = []
+    items: list[WatchlistSummaryItem] = []
     for e in store.list_entries():
         items.append(
             WatchlistSummaryItem(
@@ -203,9 +203,9 @@ async def enroll_suspect(
             rejection_reasons.append(f"Photo {idx + 1}: unreadable image file")
             continue
 
-        def _decode_and_detect(payload: bytes) -> tuple[Any, list[Any]]:
+        def _decode_and_detect(payload: bytes) -> tuple[np.ndarray | None, list[Any]]:
             arr = np.frombuffer(payload, dtype=np.uint8)
-            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            img = cast("np.ndarray | None", cv2.imdecode(arr, cv2.IMREAD_COLOR))
             if img is None or img.size == 0:
                 return None, []
             # Downscale oversized enrollment photos to bound CPU/memory.
@@ -245,20 +245,20 @@ async def enroll_suspect(
             continue
 
         # Extract 128-d embedding (blocking CPU — offload from event loop).
-        def _embed(image: Any, face: Any) -> Any:
+        def _embed(image: np.ndarray, face: Any) -> tuple[np.ndarray, np.ndarray]:
             aligned = recognizer.align_crop(image, face)
             feat = recognizer.extract_feature(aligned).flatten()
             return aligned, feat
 
         aligned, feat = await asyncio.to_thread(_embed, img, best_face)
-        feat_norm = np.linalg.norm(feat)
+        feat_norm = float(np.linalg.norm(feat))
         if feat_norm > 0:
             feat = feat / feat_norm
             gallery.append(feat)
 
             # Generate thumbnail from first valid aligned crop
             if not thumbnail_b64:
-                thumb = cv2.resize(aligned, (96, 96))
+                thumb: np.ndarray = cv2.resize(aligned, (96, 96))
                 ok, encoded = cv2.imencode(".jpg", thumb, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
                 if ok:
                     thumbnail_b64 = base64.b64encode(encoded.tobytes()).decode("ascii")

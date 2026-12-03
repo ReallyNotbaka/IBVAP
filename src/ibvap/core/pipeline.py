@@ -13,14 +13,14 @@ import contextlib
 import time
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import cv2
 import numpy as np
 
 from ibvap.core.association import (
-    _box_iou,
     associate_faces_to_tracks,
+    box_iou,
     link_synthetic_tracks,
     project_person_box_from_face,
 )
@@ -59,13 +59,16 @@ def _attach_frame_evidence(event: dict[str, Any], frame: np.ndarray | None, bbox
         pass
 
 
+attach_frame_evidence = _attach_frame_evidence
+
+
 # Lazy import type for face to avoid circular heavy init at import time
 try:
     from ibvap.core.face import FaceDetector as _FaceDetector  # type: ignore
 
-    _FaceDetectorType = _FaceDetector
+    _FaceDetectorType: Any = _FaceDetector
 except Exception:  # pragma: no cover
-    _FaceDetectorType = None  # type: ignore
+    _FaceDetectorType = None
 
 
 class MiniPipeline:
@@ -77,8 +80,8 @@ class MiniPipeline:
         stream_epoch: int = 0,
         detector: DetectorProvider | None = None,
         detector_handle: ThreadSafeDetectorHandle | None = None,
-        face_detector: object | None = None,
-        face_recognizer: object | None = None,
+        face_detector: Any = None,
+        face_recognizer: Any = None,
         enable_face: bool = True,
         face_stride: int = 3,
         sample_stride: int = 1,
@@ -107,8 +110,8 @@ class MiniPipeline:
         # bounded queues per spec 10
         self.q_demux_to_sample = BoundedQueue("demux->sample", max_size=2, max_age_ms=400)
         self.q_sample_to_infer = BoundedQueue("sample->infer", max_size=2, max_age_ms=400)
-        self.frame_idx = 0
-        self.events_created = 0
+        self.frame_idx: int = 0
+        self.events_created: int = 0
         self.alerted_tracks: set[int] = set()
         self.watchlist_alerted_tracks: set[int] = set()
         self._active_line_intruders: set[int] = set()
@@ -120,8 +123,8 @@ class MiniPipeline:
         # Keys are (zone_id, track_id); zone_id is str, except the global-FOV
         # slot which uses -1 (hence str | int first element).
         self._last_exit_alert_time: dict[tuple[str | int, int], float] = {}
-        self.last_detections: list[dict] = []
-        self.last_tracks: list = []
+        self.last_detections: list[dict[str, Any]] = []
+        self.last_tracks: list[Track] = []
         # --- face optimisation ---
         self.sample_stride = max(1, sample_stride)
         self.face_stride = max(1, face_stride)
@@ -131,15 +134,20 @@ class MiniPipeline:
         # Face models are heavy (~1s YuNet+SFace): construct lazily on the
         # first face-stride frame (see _ensure_face_models), not at camera
         # start, so decoding begins immediately. Injected instances pass through.
-        self.face_detector = face_detector
-        self.face_recognizer = face_recognizer
+        self.face_detector: Any = face_detector
+        self.face_recognizer: Any = face_recognizer
 
-        self.last_faces: list[dict] = []
+        self.last_faces: list[dict[str, Any]] = []
         self.faces_analyzed = 0
         self.frames_skipped = 0
         # Cache key for the rule-engine zone mirror (rebuilt only on change).
         self._rule_zone_id: str | None = None
         self._last_settings_loiter: float | None = None
+
+    @property
+    def active_line_intruders(self) -> set[int]:
+        """Track IDs currently latched by tripwire line hysteresis."""
+        return self._active_line_intruders
 
     def _ensure_face_models(self) -> None:
         """Construct YuNet/SFace on first use. Reuses Zoo weights, no downloads."""
@@ -207,10 +215,10 @@ class MiniPipeline:
         self._unseen_streak.pop(track_id, None)
         self._line_miss_count.pop(track_id, None)
         for k in list(self._last_exit_alert_time.keys()):
-            if (isinstance(k, tuple) and len(k) == 2 and k[1] == track_id) or k == track_id:
+            if k[1] == track_id:
                 self._last_exit_alert_time.pop(k, None)
         for k in list(self._last_intrusion_alert_time.keys()):
-            if (isinstance(k, tuple) and len(k) == 2 and k[1] == track_id) or k == track_id:
+            if k[1] == track_id:
                 self._last_intrusion_alert_time.pop(k, None)
         if hasattr(self, "rule_engine") and hasattr(self.rule_engine, "prune_track"):
             self.rule_engine.prune_track(track_id)
@@ -229,7 +237,7 @@ class MiniPipeline:
         is_line_zone: bool,
         model_id: str,
         now_ts: float,
-    ) -> dict | None:
+    ) -> dict[str, Any] | None:
         """Build the presence-end event for a track gone dark (or purged).
 
         Last-known position decides, without trajectory memory: foot outside
@@ -276,7 +284,7 @@ class MiniPipeline:
             },
         }
 
-    def process_frame(self, frame: np.ndarray) -> dict | None:
+    def process_frame(self, frame: np.ndarray) -> dict[str, Any] | None:
         """Run one frame through detect/track/face/zone. Returns event if something fired.
 
         Skips heavy work on stride frames to save time - keeps last results
@@ -346,7 +354,7 @@ class MiniPipeline:
                                 nw, nh = int(w * scale), int(h * scale)
                                 if nw > 0 and nh > 0:
                                     fd_frame = cv2.resize(infer_frame, (nw, nh), interpolation=cv2.INTER_AREA)
-                        raw_faces = self.face_detector.detect(fd_frame)  # type: ignore[union-attr]
+                        raw_faces: list[Any] = list(self.face_detector.detect(fd_frame))
                         self._last_face_frame = fd_frame
                         self.last_faces = [
                             {
@@ -371,12 +379,27 @@ class MiniPipeline:
         # latching, and zones keep working. Real detections always win: any
         # overlap with a person box suppresses synthesis for that face.
         if new_faces_detected:
-            person_boxes = [d["bbox_norm"] for d in det_dicts if d.get("class_name") == "person"]
+            person_boxes = [
+                pb
+                for d in det_dicts
+                if d.get("class_name") == "person" and isinstance((pb := d.get("bbox_norm")), tuple) and len(pb) == 4
+            ]
             for face_info in self.last_faces:
                 if not face_info.get("quality_passed"):
                     continue
-                fb = face_info["bbox_norm"]
-                if any(_box_iou(fb, pb) > 0.0 for pb in person_boxes):
+                fb_raw: Any = face_info.get("bbox_norm")
+                if not isinstance(fb_raw, tuple):
+                    continue
+                fb_tuple = cast("tuple[Any, ...]", fb_raw)
+                if len(fb_tuple) != 4:
+                    continue
+                fb: tuple[float, float, float, float] = (
+                    float(fb_tuple[0]),
+                    float(fb_tuple[1]),
+                    float(fb_tuple[2]),
+                    float(fb_tuple[3]),
+                )
+                if any(box_iou(fb, pb) > 0.0 for pb in person_boxes):
                     continue
                 body = project_person_box_from_face(fb)
                 if body is None:
@@ -447,9 +470,8 @@ class MiniPipeline:
                         raw_f = face_info.get("_raw")
                         if raw_f is not None and getattr(getattr(raw_f, "quality", None), "passed", True):
                             target_track.last_bio_frame = self.frame_idx
-                            # Duck-typed recognizer (FaceRecognizer or test double sharing its protocol).
-                            aligned = self.face_recognizer.align_crop(crop_frame, raw_f)  # pyright: ignore[reportAttributeAccessIssue]
-                            feat = self.face_recognizer.extract_feature(aligned).flatten()  # pyright: ignore[reportAttributeAccessIssue]
+                            aligned: np.ndarray = self.face_recognizer.align_crop(crop_frame, raw_f)
+                            feat: np.ndarray = np.asarray(self.face_recognizer.extract_feature(aligned)).flatten()
                             match = wl_store.identify(feat)
                             if match is not None:
                                 confirmed = target_track.record_biometric_match(
@@ -477,10 +499,10 @@ class MiniPipeline:
                 eid = trk.identity["entry_id"]
                 if eid in seen_wl:
                     prev = seen_wl[eid]
-                    prev_locked = getattr(prev, "identity_locked", False)
-                    curr_locked = getattr(trk, "identity_locked", False)
-                    prev_ident = getattr(prev, "identity", None) or {}
-                    curr_ident = getattr(trk, "identity", None) or {}
+                    prev_locked = prev.identity_locked
+                    curr_locked = trk.identity_locked
+                    prev_ident: dict[str, Any] = prev.identity or {}
+                    curr_ident: dict[str, Any] = trk.identity or {}
                     prev_crit = prev_ident.get("threat_level") == "CRITICAL"
                     curr_crit = curr_ident.get("threat_level") == "CRITICAL"
                     # prev may have been nulled by an earlier pair resolution (see below).
@@ -510,7 +532,7 @@ class MiniPipeline:
             if t is None or not t.identity:
                 self.watchlist_alerted_tracks.discard(tid)
 
-        primary_event: dict | None = None
+        primary_event: dict[str, Any] | None = None
         intrusion_track_ids: set[int] = set()
         # Hoisted per-frame locals: avoids repeated attribute lookups and
         # getattr-with-default scans across the per-track event loops.
@@ -543,7 +565,7 @@ class MiniPipeline:
 
             if self._rule_zone_id != zone_id or not cached_zones or cached_zones[0].get("polygon") is not zone.polygon:
                 self.rule_engine.zones = [{"id": zone_id, "polygon": zone.polygon}]
-                self.rule_engine._loiter_state.clear()
+                self.rule_engine.clear_loiter_state()
                 self._rule_zone_id = zone_id
                 self.alerted_tracks.clear()
                 self._track_outside_count.clear()
@@ -572,6 +594,35 @@ class MiniPipeline:
                     self.events_created += 1
                     if primary_event is None:
                         primary_event = event
+
+        # Behavioral analytics: suspicious pacing & unattended stopped vehicles
+        behavior_classes = {"person", "car", "truck", "bus", "motorcycle"}
+        beh_cd = max(1.0, float(getattr(self.rule_engine, "cooldown_seconds", 5.0)))
+        for trk in tracks:
+            if trk.class_name not in behavior_classes:
+                continue
+            for beh_ev in self.rule_engine.check_behavior(trk.track_id, trk.class_name, trk.footpoint, now_ts):
+                beh_type = str(beh_ev["type"])
+                event = {
+                    "camera_id": camera_id,
+                    "stream_epoch": stream_epoch,
+                    "event_type": beh_type,
+                    "zone_id": zone_id,
+                    "track_id": trk.track_id,
+                    "bbox_norm": trk.bbox_norm,
+                    "confidence": trk.confidence,
+                    "explanation": self.rule_engine.explain(beh_ev),
+                    "model_id": model_id,
+                }
+                _attach_frame_evidence(event, frame, trk.bbox_norm)
+                beh_bucket = int(now_ts // beh_cd)
+                transactional_write(
+                    event,
+                    dedup_key=f"{camera_id}:{beh_type}:{zone_id}:{trk.track_id}:{stream_epoch}:{beh_bucket}",
+                )
+                self.events_created += 1
+                if primary_event is None:
+                    primary_event = event
 
         # 1. Restricted Zone / Tripwire Intrusion (with hysteresis and debounce cooldown)
         intrusion_classes = {"person", "car", "truck", "bus", "motorcycle"}
@@ -861,7 +912,7 @@ class MiniPipeline:
         sample_stride: int | None = None,
         enable_face: bool | None = None,
         face_stride: int | None = None,
-    ) -> list[dict]:
+    ) -> list[dict[str, Any]]:
         """Process a real video file via PyAV (preferred) or OpenCV fallback - for Phase 3 gate.
 
         Optimisations applied:
@@ -888,14 +939,16 @@ class MiniPipeline:
         if enable_face is not None:
             self.enable_face = enable_face
 
-        events: list[dict] = []
+        events: list[dict[str, Any]] = []
         decoded = 0
         analysed = 0
         # Prefer PyAV for correct PTS/time_base and bounded queue semantics
         use_av = False
+        av: Any = None
         try:
-            import av  # type: ignore
+            import av as _av  # type: ignore
 
+            av = _av
             use_av = True
         except Exception:
             use_av = False
@@ -972,7 +1025,7 @@ class MiniPipeline:
             self.enable_face = orig_enable_face
         return events
 
-    def get_last_observations(self) -> dict:
+    def get_last_observations(self) -> dict[str, Any]:
         """Helper for API layer: returns last frame observations including faces."""
         return {
             "detections": self.last_detections,

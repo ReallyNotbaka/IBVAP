@@ -21,8 +21,8 @@ router = APIRouter(tags=["system"])
 _START_TIME = time.time()
 
 # Cache expensive provider enumeration + reuse single Settings read.
-_GPU_CACHE: dict[str, Any] | None = None
-_GPU_CACHE_AT: float = 0.0
+_gpu_cache: dict[str, Any] | None = None
+_gpu_cache_at: float = 0.0
 _GPU_CACHE_TTL = 60.0
 
 
@@ -120,15 +120,16 @@ def _get_memory_telemetry() -> dict[str, Any]:
 
 
 def _get_gpu_telemetry() -> dict[str, Any]:
-    global _GPU_CACHE, _GPU_CACHE_AT
+    global _gpu_cache, _gpu_cache_at
     now = time.monotonic()
-    if _GPU_CACHE is not None and (now - _GPU_CACHE_AT) < _GPU_CACHE_TTL:
-        return _GPU_CACHE
+    if _gpu_cache is not None and (now - _gpu_cache_at) < _GPU_CACHE_TTL:
+        return _gpu_cache
     providers: list[str] = []
     try:
-        import onnxruntime as ort
+        import onnxruntime as ort  # pyright: ignore[reportMissingTypeStubs]
 
-        providers = list(ort.get_available_providers())
+        ort_mod: Any = ort
+        providers = [str(p) for p in ort_mod.get_available_providers()]
     except Exception:
         providers = []
     dml = "DmlExecutionProvider" in providers
@@ -140,8 +141,8 @@ def _get_gpu_telemetry() -> dict[str, Any]:
         "cuda_available": cuda,
         "active_providers": providers,
     }
-    _GPU_CACHE = result
-    _GPU_CACHE_AT = now
+    _gpu_cache = result
+    _gpu_cache_at = now
     return result
 
 
@@ -225,6 +226,22 @@ async def health(request: Request) -> HealthResponse:
     except Exception:
         pass
 
+    anpr_ocr_stat = "lazy-online"
+    try:
+        from ibvap.core.anpr import get_anpr_ocr_status
+
+        anpr_ocr_stat = get_anpr_ocr_status()
+    except Exception:
+        pass
+
+    outbox_pending_stat = "0"
+    try:
+        from ibvap.core.remote import outbox_backlog
+
+        outbox_pending_stat = str(outbox_backlog().get("count") or 0)
+    except Exception:
+        pass
+
     return HealthResponse(
         status="ok",
         version="0.1.0",
@@ -241,6 +258,8 @@ async def health(request: Request) -> HealthResponse:
             ),
             "memory": f"{mem['memory_percent']}% ({mem['memory_used_mb']}/{mem['memory_total_mb']} MB)",
             "storage_pressure": str(storage_stat),
+            "anpr_ocr": anpr_ocr_stat,
+            "outbox_pending": outbox_pending_stat,
         },
         system=sys_telemetry,
     )

@@ -35,9 +35,11 @@ function extractHostAndPort(rawAddr: string, fallbackPort: string): { host: stri
     }
   } else if (host.includes(":")) {
     const parts = host.split(":");
-    if (parts.length === 2 && /^\d+$/.test(parts[1])) {
-      host = parts[0];
-      port = parts[1];
+    const h = parts[0];
+    const p = parts[1];
+    if (parts.length === 2 && h !== undefined && p !== undefined && /^\d+$/.test(p)) {
+      host = h;
+      port = p;
     }
   }
   return { host, port };
@@ -149,7 +151,7 @@ export const ConnectModal = memo(function ConnectModal() {
         : authority;
       const rawHost = hostPortPart.startsWith("[")
         ? hostPortPart
-        : hostPortPart.split(":")[0];
+        : (hostPortPart.split(":")[0] ?? "");
 
       if (!/^\d+(?:\.\d+){0,2}$/.test(rawHost)) {
         try {
@@ -247,9 +249,9 @@ export const ConnectModal = memo(function ConnectModal() {
     try {
       const data = await testCamera({
         endpoint,
-        protocol: isFile ? "file" : undefined,
-        username: username || undefined,
-        password: password || undefined,
+        ...(isFile ? { protocol: "file" } : {}),
+        ...(username ? { username } : {}),
+        ...(password ? { password } : {}),
         site_cidr_allowlist: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"],
         signal: ctrl.signal,
       });
@@ -308,12 +310,12 @@ export const ConnectModal = memo(function ConnectModal() {
       await createCamera({
         endpoint,
         site_id: "00000000-0000-0000-0000-000000000001",
-        username: username || undefined,
-        password: password || undefined,
+        ...(username ? { username } : {}),
+        ...(password ? { password } : {}),
         site_cidr_allowlist: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"],
         name: cameraName,
         source_type: sourceType,
-        protocol: cleanProtocol as any,
+        protocol: cleanProtocol as string,
         temporary,
         signal: ctrl.signal,
       });
