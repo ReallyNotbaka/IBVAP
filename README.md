@@ -1,75 +1,62 @@
 # IBVAP
 
-Self-hosted video analytics server and web dashboard for RTSP/HTTP cameras and local video files.
-
-Built with FastAPI, ONNX Runtime, OpenCV, PaddleOCR, and a React + TypeScript UI.
+Multi-camera video analytics server and dashboard for RTSP/phone streams and recorded footage. Runs YOLO, face matching, license plate OCR, and zone/tripwire alerts locally with FastAPI, ONNX Runtime, OpenCV, PaddleOCR, and React.
 
 ## What it does
 
-- **Live & file streams:** Connects to RTSP/RTSPS cameras, HTTP MJPEG streams (like IP Webcam / DroidCam), or uploaded `.mp4`/`.mkv`/`.avi` footage via PyAV/FFmpeg.
-- **Detection & tracking:** Detects people and vehicles with `YOLO26n` (`ONNX Runtime`) and tracks objects across frames with trajectory history.
-- **Zones & alerts:** Supports polygon intrusion zones, tripwire lines, loitering timers, and low-light/motion filtering, saving JPEG snapshots and crops for each event.
-- **Faces & plates:** Optional YuNet + SFace face matching against a local watchlist, plus license plate extraction via PaddleOCR with multi-frame voting.
-- **Camera map:** 4-point perspective calibration (`homography`) to plot tracked targets onto a 2D top-down view.
-- **Storage & webhooks:** Uses SQLite (WAL mode) by default with PostgreSQL + Alembic support, encrypted camera credentials, SSRF host validation, and optional webhook alerts.
+- pulls live video from RTSP/RTSPS cameras, mobile MJPEG streams (IP Webcam / DroidCam), or uploaded mp4/mkv/avi clips using PyAV
+- detects people and vehicles with `yolo26n` on ONNX Runtime (DirectML GPU on Windows when available, CPU fallback otherwise) and tracks them across frames
+- lets you draw polygon restricted zones, tripwires, and loitering rules in the UI, saving a frame snapshot and target crop whenever an alert triggers
+- optional face watchlist matching (YuNet + SFace) and license plate OCR (PaddleOCR with multi-frame voting to filter noisy reads)
+- 4-point perspective calibration to project detections onto a 2D top-down view
+- stores data in SQLite by default (or Postgres via Docker Compose), encrypts camera credentials, validates stream URLs against SSRF, and supports alert webhooks
 
-## Quick start
+## Quickstart
 
-Needs **Python 3.12+**, **Node.js 20+**, and **[uv](https://docs.astral.sh/uv/)**.
+Needs Python 3.12+, Node 20+, and [uv](https://docs.astral.sh/uv/).
+
+`run.py` handles bootstrapping `.env`, creating `data/`, building `frontend/dist` automatically if missing, and launching the full app (API + UI together) on `http://127.0.0.1:8000` (API docs at `/docs`). `start.sh` and `start.bat` call the same script.
 
 ```bash
 git clone https://github.com/ReallyNotbaka/IBVAP.git
 cd IBVAP
 
 uv sync --frozen --group dev
-
-cd frontend
-npm ci --legacy-peer-deps
-npm run build
-cd ..
+cd frontend && npm ci --legacy-peer-deps && cd ..
 
 uv run python run.py
 ```
 
-`run.py` creates `.env` from `.env.example` on first start, sets up `data/`, and opens the app at `http://127.0.0.1:8000` (API docs at `/docs`). `start.sh` and `start.bat` run the same entrypoint.
+## Tested hardware
 
-### Dev servers
+Built and tested on a Windows 11 laptop with an **AMD Ryzen 7 7435HS** and an **NVIDIA GeForce RTX 4050 Laptop GPU (6 GB)** running `onnxruntime-directml`.
 
-If you are editing backend and frontend together:
-
-```bash
-# Backend
-uv run uvicorn ibvap.api.app:create_app --factory --host 127.0.0.1 --port 8000 --reload
-
-# Frontend (separate terminal)
-cd frontend && npm run dev
-```
-
-### Docker Compose
-
-Starts PostgreSQL 17, MediaMTX, and the app:
-
-```bash
-docker compose --profile dev up --build
-```
-
-See [docs/deployment.md](docs/deployment.md) for Compose profiles and migration notes.
-
-## Hardware & models
-
-By default, IBVAP runs **`yolo26n.onnx`** on ONNX Runtime, using DirectML on Windows when a GPU is available and falling back to CPU otherwise.
-
-- **Tested hardware:** Developed and benchmarked on a Windows 11 laptop (**AMD Ryzen 7 7435HS**, **NVIDIA GeForce RTX 4050 Laptop GPU 6 GB** via `onnxruntime-directml`).
-- **Throughput on that machine:** `YOLO26n` runs at **179.2 FPS** (`640x640`, `5.58 ms` p50) on DirectML GPU and **36.0 FPS** (`27.77 ms` p50) on CPU.
-
-See [docs/benchmarks.md](docs/benchmarks.md) for full component timings, or run benchmarks on your own machine:
+At `640x640`, `yolo26n.onnx` runs at **179.2 FPS** (`5.58 ms` p50) on DirectML GPU and **36.0 FPS** (`27.77 ms` p50) on CPU. Full numbers for YuNet, SFace, tracker, and decode are in [docs/benchmarks.md](docs/benchmarks.md), or you can benchmark on your own machine:
 
 ```bash
 uv run python scripts/benchmark.py
 uv run python scripts/profile_gpu_e2e.py
 ```
 
-## Development checks
+## Running manually / Docker
+
+If you want hot reload while working on backend + frontend code at the same time, run them in separate terminals instead of `run.py`:
+
+```bash
+# terminal 1 (backend)
+uv run uvicorn ibvap.api.app:create_app --factory --host 127.0.0.1 --port 8000 --reload
+
+# terminal 2 (frontend)
+cd frontend && npm run dev
+```
+
+Or bring up Postgres 17, MediaMTX, and the app together with Compose (see [docs/deployment.md](docs/deployment.md) for CPU/OpenVINO/CUDA profiles):
+
+```bash
+docker compose --profile dev up --build
+```
+
+## Checks
 
 ```bash
 uv lock --check
@@ -89,4 +76,4 @@ npm run build
 
 ## License
 
-`AGPL-3.0-only` — see [pyproject.toml](pyproject.toml) and [docs/compliance/model-registry.md](docs/compliance/model-registry.md) for model weight licenses.
+`AGPL-3.0-only` - see [pyproject.toml](pyproject.toml) and [docs/compliance/model-registry.md](docs/compliance/model-registry.md) for model weight licenses.
