@@ -13,6 +13,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, cast
 
+import numpy as np
+
 from ibvap.core.watchlist import ThreatLevel
 
 
@@ -289,6 +291,61 @@ class CentroidTracker:
         self.tracks.clear()
         self._next_id = 1
 
+    @staticmethod
+    def _pairwise_spatial(
+        boxes_a: np.ndarray,
+        boxes_b: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Compute pairwise ``(iou, inter_area, containment)`` matrices of shape ``(A, B)``."""
+        ix1 = np.maximum(boxes_a[:, None, 0], boxes_b[None, :, 0])
+        iy1 = np.maximum(boxes_a[:, None, 1], boxes_b[None, :, 1])
+        ix2 = np.minimum(boxes_a[:, None, 2], boxes_b[None, :, 2])
+        iy2 = np.minimum(boxes_a[:, None, 3], boxes_b[None, :, 3])
+        inter = np.maximum(0.0, ix2 - ix1) * np.maximum(0.0, iy2 - iy1)
+        area_a = np.maximum(0.0, (boxes_a[:, 2] - boxes_a[:, 0]) * (boxes_a[:, 3] - boxes_a[:, 1]))
+        area_b = np.maximum(0.0, (boxes_b[:, 2] - boxes_b[:, 0]) * (boxes_b[:, 3] - boxes_b[:, 1]))
+        union = area_a[:, None] + area_b[None, :] - inter
+        iou = np.where(union > 0.0, inter / np.maximum(1e-12, union), 0.0)
+        min_area = np.maximum(1e-5, np.minimum(np.maximum(1e-5, area_a)[:, None], np.maximum(1e-5, area_b)[None, :]))
+        containment = inter / min_area
+        return iou, inter, containment
+
+    def _apply_matched_det(
+        self,
+        trk: Track,
+        det: dict[str, Any],
+        timestamp: float,
+        inv_smooth: float,
+        smooth: float,
+        *,
+        allow_reclassify: bool = False,
+    ) -> None:
+        bbox: tuple[float, float, float, float] = det["bbox_norm"]
+        conf = float(det["confidence"])
+        if allow_reclassify:
+            has_person_identity = trk.class_name == "person" and (
+                getattr(trk, "identity", None) is not None or getattr(trk, "identity_locked", False)
+            )
+            if conf > trk.confidence and not (has_person_identity and det["class_name"] != "person"):
+                trk.class_name = det["class_name"]
+                trk.class_id = int(det["class_id"])
+            trk.confidence = max(trk.confidence, conf)
+        else:
+            trk.confidence = conf
+        trk.prev_bbox_norm = trk.bbox_norm
+        previous = trk.bbox_norm
+        trk.bbox_norm = (
+            inv_smooth * previous[0] + smooth * bbox[0],
+            inv_smooth * previous[1] + smooth * bbox[1],
+            inv_smooth * previous[2] + smooth * bbox[2],
+            inv_smooth * previous[3] + smooth * bbox[3],
+        )
+        trk.synthetic = bool(det.get("synthetic", False))
+        trk.age = 0
+        trk.hits += 1
+        trk.last_seen = timestamp
+        trk.trajectory.append(trk.center)
+
     def update(
         self, detections: list[dict[str, Any]], timestamp: float
     ) -> tuple[list[Track], list[Track], list[Track]]:
@@ -296,24 +353,17 @@ class CentroidTracker:
 
         detections: list of {bbox_norm, class_name, class_id, confidence, synthetic?}
         """
-        # age existing
-        for t in self.tracks.values():
-            t.age += 1
+        for trk in self.tracks.values():
+            trk.age += 1
+            trk.is_intrusion = False
 
         matched: set[int] = set()
         new_entries: list[Track] = []
-
         iou_threshold = self.iou_threshold
         smooth = self.smoothing
         inv_smooth = 1.0 - smooth
         iou_fn = _iou
-        for trk in self.tracks.values():
-            trk.is_intrusion = False
         track_items = list(self.tracks.items())
-        track_centers: list[tuple[int, Track, float, float]] = [
-            (tid, trk, (trk.bbox_norm[0] + trk.bbox_norm[2]) / 2.0, (trk.bbox_norm[1] + trk.bbox_norm[3]) / 2.0)
-            for tid, trk in track_items
-        ]
 
         # Sanitize incoming detection bounding boxes
         valid_detections: list[dict[str, Any]] = []
@@ -327,10 +377,8 @@ class CentroidTracker:
         detections = valid_detections
 
         # Deduplicate incoming detections of the same class (intra-frame NMS & sub-box suppression)
-        # Sort by area descending so full-body enclosing boxes are evaluated before partial sub-boxes
-        # (e.g. torso inside full-body). This ensures sub-boxes never discard full-body boxes!
+        # Sort by area descending so full-body enclosing boxes are evaluated before partial sub-boxes.
         if len(detections) > 1:
-            filtered_dets: list[dict[str, Any]] = []
             sorted_dets = sorted(
                 detections,
                 key=lambda d: (
@@ -339,205 +387,176 @@ class CentroidTracker:
                 ),
                 reverse=True,
             )
+            filtered_dets: list[dict[str, Any]] = []
+            kept_boxes: list[tuple[tuple[float, float, float, float], Any, float]] = []
             for det in sorted_dets:
                 bbox = det["bbox_norm"]
                 cls_name = det.get("class_name")
                 conf = float(det.get("confidence", 0.0))
-                area_b = (bbox[2] - bbox[0]) * (bbox[3] - bbox[1])
+                bx1, by1, bx2, by2 = bbox
+                area_b = (bx2 - bx1) * (by2 - by1)
                 is_dup = False
-                for kept in filtered_dets:
-                    if kept.get("class_name") == cls_name:
-                        kb = kept["bbox_norm"]
-                        iou_val = iou_fn(bbox, kb)
-                        if iou_val > 0.85:
+                for idx_k, (kb, kcls, karea) in enumerate(kept_boxes):
+                    if kcls == cls_name:
+                        kx1, ky1, kx2, ky2 = kb
+                        ix = min(bx2, kx2) - max(bx1, kx1)
+                        if ix <= 0.0:
+                            continue
+                        iy = min(by2, ky2) - max(by1, ky1)
+                        if iy <= 0.0:
+                            continue
+                        inter = ix * iy
+                        union = area_b + karea - inter
+                        if (union > 0.0 and (inter / union) > 0.85) or (area_b > 0.0 and (inter / area_b) > 0.90):
                             is_dup = True
-                            kept["confidence"] = max(float(kept.get("confidence", 0.0)), conf)
-                            break
-                        ix1, iy1 = max(bbox[0], kb[0]), max(bbox[1], kb[1])
-                        ix2, iy2 = min(bbox[2], kb[2]), min(bbox[3], kb[3])
-                        inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
-                        # Containment check: det is contained inside kept (which has >= area)
-                        if area_b > 0 and (inter / area_b) > 0.90:
-                            is_dup = True
-                            kept["confidence"] = max(float(kept.get("confidence", 0.0)), conf)
+                            kept_det = filtered_dets[idx_k]
+                            if conf > float(kept_det.get("confidence", 0.0)):
+                                kept_det["confidence"] = conf
                             break
                 if not is_dup:
                     filtered_dets.append(det)
+                    kept_boxes.append((bbox, cls_name, area_b))
             detections = filtered_dets
 
-        # Stage 1: Global maximum-IoU bipartite matching for same-class objects.
-        # Sorting all (iou, det_idx, tid) candidates by IoU descending guarantees that
-        # detections with the highest spatial overlap claim their tracks first.
+        # Vectorized pairwise spatial tables shared across Stage 1, Stage 2, and Stage 3
+        n_dets = len(detections)
+        n_trks = len(track_items)
         matched_det_indices: set[int] = set()
-        iou_candidates: list[tuple[float, int, int]] = []
-        if track_items:
-            for det_idx, det in enumerate(detections):
-                bbox = det["bbox_norm"]
-                det_class = det["class_name"]
-                for tid, trk in track_items:
-                    if trk.class_name != det_class:
-                        continue
-                    iou = iou_fn(trk.bbox_norm, bbox)
-                    if iou > iou_threshold:
-                        iou_candidates.append((iou, det_idx, tid))
+        iou_rows: list[list[float]] | None = None
+        cont_rows: list[list[float]] | None = None
 
-            iou_candidates.sort(key=lambda c: c[0], reverse=True)
-            for _iou_val, det_idx, tid in iou_candidates:
-                if det_idx in matched_det_indices or tid in matched:
-                    continue
-                matched_det_indices.add(det_idx)
-                matched.add(tid)
-                det = detections[det_idx]
-                bbox = det["bbox_norm"]
-                trk = self.tracks[tid]
-                trk.prev_bbox_norm = trk.bbox_norm
-                previous = trk.bbox_norm
-                trk.bbox_norm = (
-                    inv_smooth * previous[0] + smooth * bbox[0],
-                    inv_smooth * previous[1] + smooth * bbox[1],
-                    inv_smooth * previous[2] + smooth * bbox[2],
-                    inv_smooth * previous[3] + smooth * bbox[3],
-                )
-                trk.confidence = float(det["confidence"])
-                trk.synthetic = bool(det.get("synthetic", False))
-                trk.age = 0
-                trk.hits += 1
-                trk.last_seen = timestamp
-                trk.trajectory.append(trk.center)
+        if n_dets > 0 and n_trks > 0:
+            det_boxes = np.array([d["bbox_norm"] for d in detections], dtype=np.float64)
+            trk_boxes = np.array([t.bbox_norm for _, t in track_items], dtype=np.float64)
+            iou_mat, _inter_mat, containment_mat = self._pairwise_spatial(det_boxes, trk_boxes)
+            iou_rows = cast("list[list[float]]", iou_mat.tolist())
+            cont_rows = cast("list[list[float]]", containment_mat.tolist())
 
-            # Centroid proximity fallback for same-class fast motion among remaining unmatched
-            remaining_det_indices = [i for i in range(len(detections)) if i not in matched_det_indices]
-            if remaining_det_indices and len(matched) < len(track_items):
-                dist_candidates: list[tuple[float, int, int]] = []
-                for det_idx in remaining_det_indices:
-                    det = detections[det_idx]
-                    bbox = det["bbox_norm"]
-                    det_class = det["class_name"]
-                    det_cx = (bbox[0] + bbox[2]) / 2.0
-                    det_cy = (bbox[1] + bbox[3]) / 2.0
-                    for tid, trk, trk_cx, trk_cy in track_centers:
-                        if tid in matched or trk.class_name != det_class:
-                            continue
-                        dist = ((det_cx - trk_cx) ** 2 + (det_cy - trk_cy) ** 2) ** 0.5
-                        if dist < 0.14:
-                            dist_candidates.append((dist, det_idx, tid))
+            det_cls_list: list[Any] = [d["class_name"] for d in detections]
+            trk_cls_list: list[Any] = [t.class_name for _, t in track_items]
 
-                dist_candidates.sort(key=lambda c: c[0])
-                for _dist_val, det_idx, tid in dist_candidates:
+            # Stage 1: Global maximum-IoU bipartite matching for same-class objects
+            iou_candidates: list[tuple[float, int, int]] = []
+            for d_i, (row, d_cls) in enumerate(zip(iou_rows, det_cls_list, strict=True)):
+                for t_i, (iou_val, t_cls) in enumerate(zip(row, trk_cls_list, strict=True)):
+                    if d_cls == t_cls and iou_val > iou_threshold:
+                        iou_candidates.append((iou_val, d_i, track_items[t_i][0]))
+
+            if iou_candidates:
+                iou_candidates.sort(key=lambda c: c[0], reverse=True)
+                for _iou_val, det_idx, tid in iou_candidates:
                     if det_idx in matched_det_indices or tid in matched:
                         continue
                     matched_det_indices.add(det_idx)
                     matched.add(tid)
-                    det = detections[det_idx]
-                    bbox = det["bbox_norm"]
-                    trk = self.tracks[tid]
-                    trk.prev_bbox_norm = trk.bbox_norm
-                    previous = trk.bbox_norm
-                    trk.bbox_norm = (
-                        inv_smooth * previous[0] + smooth * bbox[0],
-                        inv_smooth * previous[1] + smooth * bbox[1],
-                        inv_smooth * previous[2] + smooth * bbox[2],
-                        inv_smooth * previous[3] + smooth * bbox[3],
+                    self._apply_matched_det(self.tracks[tid], detections[det_idx], timestamp, inv_smooth, smooth)
+
+            # Centroid proximity fallback for same-class fast motion among remaining unmatched
+            if len(matched_det_indices) < n_dets and len(matched) < n_trks:
+                dist_candidates: list[tuple[float, int, int]] = []
+                trk_centers = [
+                    (
+                        t_i,
+                        track_items[t_i][0],
+                        trk_cls_list[t_i],
+                        (trk_boxes_t[0] + trk_boxes_t[2]) * 0.5,
+                        (trk_boxes_t[1] + trk_boxes_t[3]) * 0.5,
                     )
-                    trk.confidence = float(det["confidence"])
-                    trk.synthetic = bool(det.get("synthetic", False))
-                    trk.age = 0
-                    trk.hits += 1
-                    trk.last_seen = timestamp
-                    trk.trajectory.append(trk.center)
+                    for t_i, (_, trk_item) in enumerate(track_items)
+                    for trk_boxes_t in (trk_item.bbox_norm,)
+                    if track_items[t_i][0] not in matched
+                ]
+                for d_i in range(n_dets):
+                    if d_i in matched_det_indices:
+                        continue
+                    bx1, by1, bx2, by2 = detections[d_i]["bbox_norm"]
+                    dcx = (bx1 + bx2) * 0.5
+                    dcy = (by1 + by2) * 0.5
+                    d_cls = det_cls_list[d_i]
+                    for _, tid, t_cls, tcx, tcy in trk_centers:
+                        if t_cls == d_cls:
+                            dx = dcx - tcx
+                            dy = dcy - tcy
+                            dsq = dx * dx + dy * dy
+                            if dsq < 0.0196:  # 0.14 ** 2
+                                dist_candidates.append((dsq, d_i, tid))
+                if dist_candidates:
+                    dist_candidates.sort(key=lambda c: c[0])
+                    for _dsq, det_idx, tid in dist_candidates:
+                        if det_idx in matched_det_indices or tid in matched:
+                            continue
+                        matched_det_indices.add(det_idx)
+                        matched.add(tid)
+                        self._apply_matched_det(self.tracks[tid], detections[det_idx], timestamp, inv_smooth, smooth)
 
-        unmatched_dets = [detections[i] for i in range(len(detections)) if i not in matched_det_indices]
+        unmatched_indices = [i for i in range(n_dets) if i not in matched_det_indices]
 
-        # Stage 2: Spatial overlap deduplication for unmatched detections
-        # If an unmatched detection heavily overlaps an already matched track (same-class or cross-class),
-        # it is a duplicate detection ("duplicate boxes") of that active physical object - discard it.
-        # If it heavily overlaps an UNMATCHED track (IoU > 0.60), re-associate/update that track (cross-class).
-        surviving_unmatched: list[dict[str, Any]] = []
-        for det in unmatched_dets:
-            bbox = det["bbox_norm"]
-            conf = float(det["confidence"])
-            det_class = det.get("class_name")
-            area_b = max(1e-5, (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]))
-            is_dup = False
-            overlapping_unmatched_tid: int | None = None
-            best_overlap_iou = 0.60
-
-            for tid, trk in track_items:
-                iou = iou_fn(trk.bbox_norm, bbox)
-                area_t = max(1e-5, (trk.bbox_norm[2] - trk.bbox_norm[0]) * (trk.bbox_norm[3] - trk.bbox_norm[1]))
-                ix1, iy1 = max(bbox[0], trk.bbox_norm[0]), max(bbox[1], trk.bbox_norm[1])
-                ix2, iy2 = min(bbox[2], trk.bbox_norm[2]), min(bbox[3], trk.bbox_norm[3])
-                inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
-                containment = inter / min(area_b, area_t)
-
-                if tid in matched:
-                    if (trk.class_name == det_class and (iou > 0.85 or containment > 0.90)) or (
-                        trk.class_name != det_class and iou > 0.60
-                    ):
-                        is_dup = True
-                        break
-                else:
-                    if iou > best_overlap_iou:
-                        best_overlap_iou = iou
-                        overlapping_unmatched_tid = tid
-
-            if is_dup:
-                continue
-
-            if overlapping_unmatched_tid is not None:
-                trk = self.tracks[overlapping_unmatched_tid]
-                has_person_identity = trk.class_name == "person" and (
-                    getattr(trk, "identity", None) is not None or getattr(trk, "identity_locked", False)
-                )
-                if conf > trk.confidence and not (has_person_identity and det["class_name"] != "person"):
-                    trk.class_name = det["class_name"]
-                    trk.class_id = int(det["class_id"])
-                trk.confidence = max(trk.confidence, conf)
-                trk.synthetic = bool(det.get("synthetic", False))
-                trk.age = 0
-                trk.hits += 1
-                trk.last_seen = timestamp
-                trk.prev_bbox_norm = trk.bbox_norm
-                previous = trk.bbox_norm
-                trk.bbox_norm = (
-                    inv_smooth * previous[0] + smooth * bbox[0],
-                    inv_smooth * previous[1] + smooth * bbox[1],
-                    inv_smooth * previous[2] + smooth * bbox[2],
-                    inv_smooth * previous[3] + smooth * bbox[3],
-                )
-                trk.trajectory.append(trk.center)
-                matched.add(overlapping_unmatched_tid)
-                continue
-
-            surviving_unmatched.append(det)
-
-        unmatched_dets = surviving_unmatched
+        # Stage 2: Spatial overlap deduplication for unmatched detections (reusing tables)
+        surviving_unmatched: list[tuple[int, dict[str, Any]]] = []
+        if unmatched_indices:
+            if iou_rows is not None and cont_rows is not None and n_trks > 0:
+                matched_flags = [tid in matched for tid, _ in track_items]
+                for det_idx in unmatched_indices:
+                    det = detections[det_idx]
+                    det_class = det.get("class_name")
+                    iou_row = iou_rows[det_idx]
+                    cont_row = cont_rows[det_idx]
+                    is_dup = False
+                    overlapping_unmatched_tid: int | None = None
+                    overlapping_unmatched_pos = -1
+                    best_overlap_iou = 0.60
+                    for t_pos, (tid, trk) in enumerate(track_items):
+                        iou_val = iou_row[t_pos]
+                        if matched_flags[t_pos]:
+                            cont_val = cont_row[t_pos]
+                            if (trk.class_name == det_class and (iou_val > 0.85 or cont_val > 0.90)) or (
+                                trk.class_name != det_class and iou_val > 0.60
+                            ):
+                                is_dup = True
+                                break
+                        elif iou_val > best_overlap_iou:
+                            best_overlap_iou = iou_val
+                            overlapping_unmatched_tid = tid
+                            overlapping_unmatched_pos = t_pos
+                    if is_dup:
+                        continue
+                    if overlapping_unmatched_tid is not None:
+                        self._apply_matched_det(
+                            self.tracks[overlapping_unmatched_tid],
+                            det,
+                            timestamp,
+                            inv_smooth,
+                            smooth,
+                            allow_reclassify=True,
+                        )
+                        matched.add(overlapping_unmatched_tid)
+                        matched_flags[overlapping_unmatched_pos] = True
+                        continue
+                    surviving_unmatched.append((det_idx, det))
+            else:
+                surviving_unmatched = [(i, detections[i]) for i in unmatched_indices]
 
         # Stage 3: Truly new distinct object
-        # Suppress spurious low-confidence detections from creating new tracks
-        for det in unmatched_dets:
+        active_indices = [idx_t for idx_t, (_, t) in enumerate(track_items) if t.age == 0]
+        for det_idx, det in surviving_unmatched:
             bbox = det["bbox_norm"]
             conf = float(det["confidence"])
             det_class = det.get("class_name")
             min_spawn = self.min_spawn_person if det_class == "person" else self.min_spawn_vehicle
             if conf < min_spawn:
                 continue
-            # Suppress if this detection duplicates a newly spawned track in this frame
             if any(iou_fn(bbox, n_trk.bbox_norm) > 0.60 for n_trk in new_entries):
                 continue
-            # Suppress if this detection heavily overlaps any already active track (age == 0)
-            area_b = max(1e-5, (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]))
             duplicate_active = False
-            for t in self.tracks.values():
-                if t.age == 0:
-                    iou = iou_fn(bbox, t.bbox_norm)
-                    area_t = max(1e-5, (t.bbox_norm[2] - t.bbox_norm[0]) * (t.bbox_norm[3] - t.bbox_norm[1]))
-                    ix1, iy1 = max(bbox[0], t.bbox_norm[0]), max(bbox[1], t.bbox_norm[1])
-                    ix2, iy2 = min(bbox[2], t.bbox_norm[2]), min(bbox[3], t.bbox_norm[3])
-                    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
-                    containment = inter / min(area_b, area_t)
-                    if (t.class_name == det_class and (iou > 0.85 or containment > 0.90)) or (
-                        t.class_name != det_class and iou > 0.60
+            if iou_rows is not None and cont_rows is not None and active_indices:
+                iou_row = iou_rows[det_idx]
+                cont_row = cont_rows[det_idx]
+                for t_pos in active_indices:
+                    trk = track_items[t_pos][1]
+                    iou_val = iou_row[t_pos]
+                    cont_val = cont_row[t_pos]
+                    if (trk.class_name == det_class and (iou_val > 0.85 or cont_val > 0.90)) or (
+                        trk.class_name != det_class and iou_val > 0.60
                     ):
                         duplicate_active = True
                         break

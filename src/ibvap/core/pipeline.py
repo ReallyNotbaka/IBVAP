@@ -99,6 +99,8 @@ class MiniPipeline:
             # Shared handle serves inference: skip the ~0.8s private ONNX
             # session (and its GPU memory) per camera.
             self.detector = None
+        elif Path("models/yolo26m.onnx").exists():
+            self.detector = ONNXDetectorProvider("models/yolo26m.onnx")
         elif Path("models/yolo26n.onnx").exists():
             self.detector = ONNXDetectorProvider("models/yolo26n.onnx")
         else:
@@ -304,13 +306,13 @@ class MiniPipeline:
         if self.detector_handle is not None and hasattr(self.detector_handle, "acquire"):
             with self.detector_handle.acquire() as det:
                 detections = det.detect(infer_frame, self.frame_idx)
-                self.model_id = getattr(det, "model_id", "yolo26n")
+                self.model_id = getattr(det, "model_id", "yolo26m")
                 self.runtime = getattr(det, "runtime", "directml")
         else:
             detector = self.detector
             assert detector is not None  # handle branch above always sets one
             detections = detector.detect(infer_frame, self.frame_idx)
-            self.model_id = getattr(detector, "model_id", "yolo26n")
+            self.model_id = getattr(detector, "model_id", "yolo26m")
             self.runtime = getattr(detector, "runtime", "cpu")
 
         det_dicts = [
@@ -354,7 +356,26 @@ class MiniPipeline:
                                 nw, nh = int(w * scale), int(h * scale)
                                 if nw > 0 and nh > 0:
                                     fd_frame = cv2.resize(infer_frame, (nw, nh), interpolation=cv2.INTER_AREA)
-                        raw_faces: list[Any] = list(self.face_detector.detect(fd_frame))
+                        fh, fw = fd_frame.shape[:2]
+                        raw_faces: list[Any]
+                        detect_rois_fn = (
+                            getattr(self.face_detector, "detect_with_rois", None) if (fw > 640 or fh > 640) else None
+                        )
+                        if callable(detect_rois_fn) and self.skip_face_without_person:
+                            person_rois: list[tuple[float, float, float, float]] = [
+                                cast("tuple[float, float, float, float]", d["bbox_norm"])
+                                for d in det_dicts
+                                if d.get("class_name") == "person"
+                                and isinstance(d.get("bbox_norm"), tuple)
+                                and len(cast("tuple[Any, ...]", d["bbox_norm"])) == 4
+                            ] or [t.bbox_norm for t in self.last_tracks if t.class_name == "person"]
+                            if person_rois:
+                                rois_res = cast("list[Any]", detect_rois_fn(fd_frame, person_boxes_norm=person_rois))
+                                raw_faces = list(rois_res)
+                            else:
+                                raw_faces = list(self.face_detector.detect(fd_frame))
+                        else:
+                            raw_faces = list(self.face_detector.detect(fd_frame))
                         self._last_face_frame = fd_frame
                         self.last_faces = [
                             {
@@ -426,7 +447,7 @@ class MiniPipeline:
             pass
         tracks, new_entries, terminated = self.tracker.update(det_dicts, timestamp=now_ts)
         self.last_tracks = tracks
-        model_id = getattr(self, "model_id", "yolo26n")
+        model_id = getattr(self, "model_id", "yolo26m")
 
         # ---- Hungarian Head-ROI track-to-face spatial fusion & biometric identification ----
         if new_faces_detected and self.last_faces and self.face_recognizer is not None:

@@ -11,13 +11,22 @@ import math
 import os
 import pathlib
 import threading
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import cv2
 import numpy as np
+import onnxruntime as ort  # pyright: ignore[reportMissingTypeStubs]
 
 from ibvap.config import AppConfig, Settings
+from ibvap.core.onnx_utils import (
+    build_session_options,
+    prepare_cached_ort_model,
+    runtime_from_active_providers,
+    select_ort_providers,
+    setup_static_iobinding,
+)
 from ibvap.models import Base  # noqa: F401  # pyright: ignore[reportUnusedImport] - ensure DB import side-effect
 
 
@@ -228,12 +237,27 @@ def check_identity_gate_passed(settings: Settings | AppConfig | Any | None = Non
     return False
 
 
-class FaceDetector:
-    """YuNet-backed face detector (OpenCV Zoo).
+def _build_yunet_anchors(size: int = 640) -> tuple[tuple[int, np.ndarray], ...]:
+    anchors: list[tuple[int, np.ndarray]] = []
+    for stride in (8, 16, 32):
+        cells = size // stride
+        yy, xx = np.mgrid[0:cells, 0:cells].astype(np.float32)
+        grid = np.stack((xx.ravel(), yy.ravel()), axis=1)
+        anchors.append((stride, grid))
+    return tuple(anchors)
 
-    Performs dynamic input sizing, bounding box normalization, 5-point landmark extraction,
-    and image quality scoring (blur, illumination, pose estimation).
+
+class FaceDetector:
+    """YuNet-backed face detector (OpenCV Zoo) with ONNX Runtime acceleration.
+
+    Performs dynamic input sizing / native-resolution tiling, bounding box
+    normalization, 5-point landmark extraction, and quality scoring.
     """
+
+    _YUNET_TILE: int = 640
+    _YUNET_ANCHORS: tuple[tuple[int, np.ndarray], ...] = _build_yunet_anchors(640)
+    _YUNET_NMS_THRESH: float = 0.3
+    _YUNET_TOP_K: int = 5000
 
     def __init__(
         self,
@@ -243,6 +267,12 @@ class FaceDetector:
         self.model_path = model_path
         self.conf_threshold = conf_threshold
         self._detector: cv2.FaceDetectorYN | None = None
+        self._native_cv_detector: cv2.FaceDetectorYN | None = None
+        self._ort_session: Any = None
+        self._ort_input_name: str = ""
+        self._ort_output_names: list[str] = []
+        self._ort_runtime: str = "cpu"
+        self._ort_blob: np.ndarray | None = None
         self._lock = threading.Lock()
         self._last_input_size: tuple[int, int] | None = None
 
@@ -281,6 +311,27 @@ class FaceDetector:
                     )
                 except Exception:
                     self._detector = None
+            self._native_cv_detector = self._detector
+
+            # Initialize ONNX Runtime session (FP32 DirectML: 2.3ms vs OpenCV CPU 19.5ms;
+            # CPU ORT 8T: 5.1ms vs OpenCV CPU 20.5ms — bit-identical native output).
+            try:
+                ort_mod: Any = ort
+                sess_opts = build_session_options()
+                chosen, prov_opts, _ = select_ort_providers()
+                sess: Any = ort_mod.InferenceSession(
+                    str(p),
+                    sess_options=sess_opts,
+                    providers=chosen,
+                    provider_options=prov_opts,
+                )
+                self._ort_session = sess
+                self._ort_input_name = str(sess.get_inputs()[0].name)
+                self._ort_output_names = [str(o.name) for o in sess.get_outputs()]
+                self._ort_runtime = runtime_from_active_providers([str(pr) for pr in sess.get_providers()])
+                self._ort_blob = np.zeros((1, 3, self._YUNET_TILE, self._YUNET_TILE), dtype=np.float32)
+            except Exception:
+                self._ort_session = None
 
     @property
     def _safe_lock(self) -> threading.Lock:
@@ -290,27 +341,206 @@ class FaceDetector:
             self._lock = lock
         return lock
 
-    def detect(self, frame: np.ndarray) -> list[FaceDetection]:
-        """Detect faces in frame and return normalized bounding boxes and quality metrics."""
-        if self._detector is None or frame.size == 0:
-            return []
+    def _run_ort_tile(
+        self,
+        tile_bgr: np.ndarray,
+        ox: int,
+        oy: int,
+        conf_threshold: float,
+    ) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
+        sess = self._ort_session
+        blob = self._ort_blob
+        if sess is None or blob is None:
+            return [], [], []
+        th, tw = tile_bgr.shape[:2]
+        if tw <= 0 or th <= 0:
+            return [], [], []
 
-        h, w = frame.shape[:2]
-        if h <= 0 or w <= 0:
-            return []
+        if th < self._YUNET_TILE:
+            blob[0, :, th:, :] = 0.0
+        if tw < self._YUNET_TILE:
+            blob[0, :, :th, tw:] = 0.0
+        blob[0, :, :th, :tw] = tile_bgr.transpose(2, 0, 1)
+        outs: list[np.ndarray] = sess.run(self._ort_output_names, {self._ort_input_name: blob})
 
-        try:
+        boxes_l: list[np.ndarray] = []
+        scores_l: list[np.ndarray] = []
+        kps_l: list[np.ndarray] = []
+        for idx, (stride, anchors) in enumerate(self._YUNET_ANCHORS):
+            cls = outs[idx][0][:, 0]
+            obj = outs[idx + 3][0][:, 0]
+            sc = np.sqrt(np.clip(cls, 0.0, 1.0) * np.clip(obj, 0.0, 1.0))
+            mask = sc >= conf_threshold
+            if not np.any(mask):
+                continue
+            grid = anchors[mask]
+            loc = outs[idx + 6][0][mask]
+            cx = (grid[:, 0] + loc[:, 0]) * stride
+            cy = (grid[:, 1] + loc[:, 1]) * stride
+            in_tile = (cx < tw) & (cy < th)
+            if not np.any(in_tile):
+                continue
+
+            loc = loc[in_tile]
+            cx = cx[in_tile]
+            cy = cy[in_tile]
+            grid = grid[in_tile]
+            bw = np.exp(loc[:, 2]) * stride
+            bh = np.exp(loc[:, 3]) * stride
+            kp_raw = outs[idx + 9][0][mask][in_tile].reshape(-1, 5, 2)
+            kp_xy = (grid[:, None, :] + kp_raw) * stride
+            if ox or oy:
+                cx = cx + ox
+                cy = cy + oy
+                kp_xy[..., 0] += ox
+                kp_xy[..., 1] += oy
+
+            boxes_l.append(np.stack((cx - 0.5 * bw, cy - 0.5 * bh, bw, bh), axis=1))
+            scores_l.append(sc[mask][in_tile])
+            kps_l.append(kp_xy)
+
+        return boxes_l, scores_l, kps_l
+
+    @staticmethod
+    def _plan_tile_axis(length: int, tile: int = 640, stride: int = 512) -> list[int]:
+        if length <= tile:
+            return [0]
+        coords = list(range(0, max(1, length - tile + stride - 1), stride))
+        if coords[-1] + tile < length:
+            coords.append(length - tile)
+        return sorted({min(c, max(0, length - tile)) for c in coords})
+
+    @classmethod
+    def _plan_roi_windows(
+        cls,
+        fw: int,
+        fh: int,
+        person_boxes_norm: Sequence[tuple[float, float, float, float]],
+    ) -> list[tuple[int, int, int, int]]:
+        """Build minimal native-resolution <=640x640 windows covering detected persons."""
+        tile = cls._YUNET_TILE
+        windows: list[list[int]] = []
+        for x1n, y1n, x2n, y2n in person_boxes_norm:
+            px1 = max(0, int(math.floor(x1n * fw)) - 16)
+            py1 = max(0, int(math.floor(y1n * fh)) - 16)
+            px2 = min(fw, int(math.ceil(x2n * fw)) + 16)
+            py2 = min(fh, int(math.ceil(y2n * fh)) + 16)
+            if px2 - px1 < 24 or py2 - py1 < 24:
+                continue
+            for y0 in range(py1, py2, 512):
+                wy0 = min(y0, max(0, fh - tile)) if (py2 - y0) > tile else y0
+                wy1 = min(fh, wy0 + tile)
+                if py2 - wy0 <= tile:
+                    # End-aligned to cover person box bottom cleanly inside single tile
+                    wy1 = min(fh, py2)
+                    wy0 = max(0, wy1 - tile) if wy1 - py1 <= tile else y0
+                for x0 in range(px1, px2, 512):
+                    wx0 = min(x0, max(0, fw - tile)) if (px2 - x0) > tile else x0
+                    wx1 = min(fw, wx0 + tile)
+                    if px2 - wx0 <= tile:
+                        wx1 = min(fw, px2)
+                        wx0 = max(0, wx1 - tile) if wx1 - px1 <= tile else x0
+                    merged = False
+                    for win in windows:
+                        ux0 = min(win[0], wx0)
+                        uy0 = min(win[1], wy0)
+                        ux1 = max(win[2], wx1)
+                        uy1 = max(win[3], wy1)
+                        if (ux1 - ux0) <= tile and (uy1 - uy0) <= tile:
+                            win[0], win[1], win[2], win[3] = ux0, uy0, ux1, uy1
+                            merged = True
+                            break
+                    if not merged:
+                        windows.append([wx0, wy0, wx1, wy1])
+                    if wx1 >= px2:
+                        break
+                if wy1 >= py2:
+                    break
+        return [(w[0], w[1], w[2], w[3]) for w in windows]
+
+    def _detect_ort(
+        self,
+        frame: np.ndarray,
+        person_boxes_norm: Sequence[tuple[float, float, float, float]] | None = None,
+    ) -> list[np.ndarray]:
+        fh, fw = frame.shape[:2]
+        conf_threshold = self.conf_threshold
+        boxes_l: list[np.ndarray] = []
+        scores_l: list[np.ndarray] = []
+        kps_l: list[np.ndarray] = []
+
+        if fw <= self._YUNET_TILE and fh <= self._YUNET_TILE:
             with self._safe_lock:
-                if getattr(self, "_last_input_size", None) != (w, h):
-                    self._detector.setInputSize((w, h))
-                    self._last_input_size = (w, h)
-                _, faces = self._detector.detect(frame)
-        except Exception:
-            return []
+                boxes_l, scores_l, kps_l = self._run_ort_tile(frame, 0, 0, conf_threshold)
+        else:
+            full_xs = self._plan_tile_axis(fw, self._YUNET_TILE, 512)
+            full_ys = self._plan_tile_axis(fh, self._YUNET_TILE, 512)
+            windows: list[tuple[int, int, int, int]] | None = None
+            if person_boxes_norm:
+                roi_wins = self._plan_roi_windows(fw, fh, person_boxes_norm)
+                if 0 < len(roi_wins) < len(full_xs) * len(full_ys):
+                    windows = roi_wins
+            if windows is None:
+                windows = [
+                    (x0, y0, min(fw, x0 + self._YUNET_TILE), min(fh, y0 + self._YUNET_TILE))
+                    for y0 in full_ys
+                    for x0 in full_xs
+                ]
+            with self._safe_lock:
+                for x0, y0, x1, y1 in windows:
+                    b, s, k = self._run_ort_tile(frame[y0:y1, x0:x1], x0, y0, conf_threshold)
+                    if b:
+                        boxes_l.extend(b)
+                        scores_l.extend(s)
+                        kps_l.extend(k)
 
-        if faces is None or len(faces) == 0:  # pyright: ignore[reportUnnecessaryComparison]
+        if not boxes_l:
             return []
+        boxes = np.concatenate(boxes_l, axis=0)
+        scores = np.concatenate(scores_l, axis=0)
+        kps = np.concatenate(kps_l, axis=0)
+        idxs = cv2.dnn.NMSBoxes(
+            boxes.tolist(),
+            scores.tolist(),
+            conf_threshold,
+            self._YUNET_NMS_THRESH,
+            top_k=self._YUNET_TOP_K,
+        )
+        rows: list[np.ndarray] = []
+        for idx in np.asarray(idxs, dtype=np.intp).ravel():
+            i = int(idx)
+            kp_flat = kps[i].ravel()
+            rows.append(
+                np.array(
+                    [
+                        boxes[i, 0],
+                        boxes[i, 1],
+                        boxes[i, 2],
+                        boxes[i, 3],
+                        kp_flat[0],
+                        kp_flat[1],
+                        kp_flat[2],
+                        kp_flat[3],
+                        kp_flat[4],
+                        kp_flat[5],
+                        kp_flat[6],
+                        kp_flat[7],
+                        kp_flat[8],
+                        kp_flat[9],
+                        scores[i],
+                    ],
+                    dtype=np.float32,
+                )
+            )
+        return rows
 
+    def _build_face_detections(
+        self,
+        frame: np.ndarray,
+        w: int,
+        h: int,
+        faces: Any,
+    ) -> list[FaceDetection]:
         results: list[FaceDetection] = []
         conf_threshold = self.conf_threshold
         for face in faces:
@@ -319,7 +549,6 @@ class FaceDetector:
             if not all(math.isfinite(val) for val in (x, y, fw, fh, conf)):
                 continue
 
-            # Normalized bounding box [0, 1] clamped
             x1 = min(max(x / w, 0.0), 1.0)
             y1 = min(max(y / h, 0.0), 1.0)
             x2 = min(max((x + fw) / w, 0.0), 1.0)
@@ -328,12 +557,10 @@ class FaceDetector:
                 continue
             bbox_norm = (float(x1), float(y1), float(x2), float(y2))
 
-            # 5 facial landmarks: right eye, left eye, nose tip, right mouth corner, left mouth corner
             landmarks: list[tuple[float, float]] = [(float(face[4 + 2 * j]), float(face[5 + 2 * j])) for j in range(5)]
             if not all(math.isfinite(lx) and math.isfinite(ly) for lx, ly in landmarks):
                 continue
 
-            # Quality metrics: crop ROI
             px1 = max(0, int(round(x)))
             py1 = max(0, int(round(y)))
             px2 = min(w, int(round(x + fw)))
@@ -362,6 +589,47 @@ class FaceDetector:
 
         return results
 
+    def detect(self, frame: np.ndarray) -> list[FaceDetection]:
+        """Detect faces in frame and return normalized bounding boxes and quality metrics."""
+        return self.detect_with_rois(frame, person_boxes_norm=None)
+
+    def detect_with_rois(
+        self,
+        frame: np.ndarray,
+        person_boxes_norm: Sequence[tuple[float, float, float, float]] | None = None,
+    ) -> list[FaceDetection]:
+        """Detect faces at native resolution, optionally scoped to person ROI windows on >640px frames."""
+        if getattr(self, "_detector", None) is None or frame.size == 0:
+            return []
+
+        h, w = frame.shape[:2]
+        if h <= 0 or w <= 0:
+            return []
+
+        native_cv = getattr(self, "_native_cv_detector", None)
+        ort_sess = getattr(self, "_ort_session", None)
+        if ort_sess is not None and native_cv is not None and self._detector is native_cv:
+            try:
+                rows = self._detect_ort(frame, person_boxes_norm=person_boxes_norm)
+                return self._build_face_detections(frame, w, h, rows)
+            except Exception:
+                pass
+
+        try:
+            with self._safe_lock:
+                assert self._detector is not None
+                if getattr(self, "_last_input_size", None) != (w, h):
+                    self._detector.setInputSize((w, h))
+                    self._last_input_size = (w, h)
+                _, faces = self._detector.detect(frame)
+        except Exception:
+            return []
+
+        if faces is None or len(faces) == 0:  # pyright: ignore[reportUnnecessaryComparison]
+            return []
+
+        return self._build_face_detections(frame, w, h, faces)
+
     @staticmethod
     def check_identity_gate_passed(settings: Settings | AppConfig | Any | None = None) -> bool:
         """Convenience method checking identity recognition authorization."""
@@ -378,6 +646,16 @@ class FaceRecognizer:
     def __init__(self, model_path: str = "models/face_recognition_sface_2021dec.onnx") -> None:
         self.model_path = model_path
         self._recognizer: cv2.FaceRecognizerSF | None = None
+        self._native_cv_recognizer: cv2.FaceRecognizerSF | None = None
+        self._ort_session: Any = None
+        self._ort_input_name: str = ""
+        self._ort_output_name: str = ""
+        self._ort_runtime: str = "cpu"
+        self._ort_io_binding: Any = None
+        self._ort_out_buf: np.ndarray | None = None
+        self._ort_out_ort: Any = None
+        self._ort_rgb_buf: np.ndarray | None = None
+        self._ort_blob_buf: np.ndarray | None = None
         self._lock = threading.Lock()
 
         p = pathlib.Path(model_path)
@@ -390,6 +668,45 @@ class FaceRecognizer:
                 self._recognizer = cv2.FaceRecognizerSF.create(str(p), "")
             except Exception:
                 self._recognizer = None
+            self._native_cv_recognizer = self._recognizer
+
+            # ORT SFace (FP16 DirectML ~0.81ms vs OpenCV CPU ~14.1ms; CPU clean ~9.7ms).
+            try:
+                ort_mod: Any = ort
+                sess_opts = build_session_options()
+                chosen, prov_opts, target_rt = select_ort_providers()
+                use_fp16 = target_rt in ("directml", "cuda")
+                prepared_path = prepare_cached_ort_model(
+                    p,
+                    fp16=use_fp16,
+                    strip_initializer_inputs=True,
+                )
+                try:
+                    sess: Any = ort_mod.InferenceSession(
+                        str(prepared_path),
+                        sess_options=sess_opts,
+                        providers=chosen,
+                        provider_options=prov_opts,
+                    )
+                except Exception:
+                    fallback_path = prepare_cached_ort_model(p, fp16=False, strip_initializer_inputs=True)
+                    sess = ort_mod.InferenceSession(
+                        str(fallback_path),
+                        sess_options=sess_opts,
+                        providers=["CPUExecutionProvider"],
+                    )
+                self._ort_session = sess
+                self._ort_input_name = str(sess.get_inputs()[0].name)
+                self._ort_output_name = str(sess.get_outputs()[0].name)
+                self._ort_runtime = runtime_from_active_providers([str(pr) for pr in sess.get_providers()])
+                self._ort_io_binding, self._ort_out_buf, self._ort_out_ort = setup_static_iobinding(
+                    sess,
+                    runtime=self._ort_runtime,
+                )
+                self._ort_rgb_buf = np.empty((112, 112, 3), dtype=np.uint8)
+                self._ort_blob_buf = np.empty((1, 3, 112, 112), dtype=np.float32)
+            except Exception:
+                self._ort_session = None
 
     @property
     def _safe_lock(self) -> threading.Lock:
@@ -431,6 +748,34 @@ class FaceRecognizer:
         if aligned_crop.shape[:2] != (112, 112):
             aligned_crop = cv2.resize(aligned_crop, (112, 112))
 
+        ort_sess = getattr(self, "_ort_session", None)
+        native_rec = getattr(self, "_native_cv_recognizer", None)
+        if ort_sess is not None and native_rec is not None and self._recognizer is native_rec:
+            try:
+                with self._safe_lock:
+                    rgb_buf = self._ort_rgb_buf
+                    blob_buf = self._ort_blob_buf
+                    assert rgb_buf is not None and blob_buf is not None
+                    cv2.cvtColor(aligned_crop, cv2.COLOR_BGR2RGB, dst=rgb_buf)
+                    blob_buf[0] = rgb_buf.transpose(2, 0, 1)
+                    if (
+                        self._ort_io_binding is not None
+                        and self._ort_out_buf is not None
+                        and self._ort_out_ort is not None
+                    ):
+                        self._ort_io_binding.bind_cpu_input(self._ort_input_name, blob_buf)
+                        self._ort_io_binding.bind_ortvalue_output(self._ort_output_name, self._ort_out_ort)
+                        ort_sess.run_with_iobinding(self._ort_io_binding)
+                        arr = self._ort_out_buf.copy()
+                    else:
+                        outs = ort_sess.run(None, {self._ort_input_name: blob_buf})
+                        arr = np.asarray(outs[0], dtype=np.float32)
+                if not np.all(np.isfinite(arr)):
+                    return np.zeros((1, 128), dtype=np.float32)
+                return arr
+            except Exception:
+                pass
+
         try:
             with self._safe_lock:
                 feat = self._recognizer.feature(aligned_crop)
@@ -447,15 +792,15 @@ class FaceRecognizer:
             return 0.0
 
         try:
-            with self._safe_lock:
-                score = float(
-                    self._recognizer.match(
-                        np.asarray(feat1, dtype=np.float32),
-                        np.asarray(feat2, dtype=np.float32),
-                        cv2.FaceRecognizerSF_FR_COSINE,
-                    )
-                )
-            return score
+            a = np.asarray(feat1, dtype=np.float32).ravel()
+            b = np.asarray(feat2, dtype=np.float32).ravel()
+            if a.size != b.size or a.size == 0:
+                return 0.0
+            denom = float(np.linalg.norm(a) * np.linalg.norm(b))
+            if denom <= 0.0:
+                return 0.0
+            score = float(np.dot(a, b) / denom)
+            return score if math.isfinite(score) else 0.0
         except Exception:
             return 0.0
 

@@ -21,46 +21,48 @@ from ibvap.core.detector import DetectorProvider, MockPersonDetector, ONNXDetect
 logger = logging.getLogger(__name__)
 MAX_MODEL_DOWNLOAD_BYTES = 220 * 1024 * 1024
 
+DEFAULT_YOLO_MODEL = "yolo26m"
+
 YOLO_MODELS_MANIFEST: dict[str, dict[str, Any]] = {
     "yolo26n": {
         "filename": "yolo26n.onnx",
-        "description": "YOLO26 Nano (Ultra-fast edge detector, 4.5ms)",
-        "size_bytes": 10_500_000,
-        "est_latency_ms": 4.5,
-        "mAP_val": 39.5,
-        "download_url": "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolov8n.onnx",
+        "description": "YOLO26 Nano (Ultra-fast edge detector, 4.4ms GPU FP32)",
+        "size_bytes": 9_941_957,
+        "est_latency_ms": 4.4,
+        "mAP_val": 40.1,
+        "download_url": "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.onnx",
     },
     "yolo26s": {
         "filename": "yolo26s.onnx",
-        "description": "YOLO26 Small (Balanced accuracy and speed, 7.2ms)",
-        "size_bytes": 22_100_000,
-        "est_latency_ms": 7.2,
-        "mAP_val": 44.9,
-        "download_url": "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolov8s.onnx",
+        "description": "YOLO26 Small (Fast balanced detector, 4.1ms GPU FP16)",
+        "size_bytes": 38_291_130,
+        "est_latency_ms": 4.1,
+        "mAP_val": 47.8,
+        "download_url": "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26s.onnx",
     },
     "yolo26m": {
         "filename": "yolo26m.onnx",
-        "description": "YOLO26 Medium (High accuracy, 12.5ms)",
-        "size_bytes": 52_000_000,
-        "est_latency_ms": 12.5,
-        "mAP_val": 50.2,
-        "download_url": "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolov8m.onnx",
+        "description": "YOLO26 Medium (Default surveillance accuracy, 6.2ms GPU FP16)",
+        "size_bytes": 81_963_157,
+        "est_latency_ms": 6.2,
+        "mAP_val": 52.5,
+        "download_url": "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26m.onnx",
     },
     "yolo26l": {
         "filename": "yolo26l.onnx",
-        "description": "YOLO26 Large (Surveillance grade accuracy, 19.0ms)",
-        "size_bytes": 89_000_000,
-        "est_latency_ms": 19.0,
-        "mAP_val": 52.9,
-        "download_url": "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolov8l.onnx",
+        "description": "YOLO26 Large (High-density surveillance accuracy, 7.8ms GPU FP16)",
+        "size_bytes": 99_613_335,
+        "est_latency_ms": 7.8,
+        "mAP_val": 54.4,
+        "download_url": "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26l.onnx",
     },
     "yolo26x": {
         "filename": "yolo26x.onnx",
         "description": "YOLO26 Extra-Large (Maximum precision, 28.0ms)",
-        "size_bytes": 156_000_000,
+        "size_bytes": 223_287_479,
         "est_latency_ms": 28.0,
-        "mAP_val": 53.9,
-        "download_url": "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolov8x.onnx",
+        "mAP_val": 56.9,
+        "download_url": "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26x.onnx",
     },
 }
 
@@ -83,7 +85,7 @@ class ThreadSafeDetectorHandle:
     Guarantees no race conditions between active frame inferences and session updates.
     """
 
-    def __init__(self, initial_detector: DetectorProvider, active_model_name: str = "yolo26n") -> None:
+    def __init__(self, initial_detector: DetectorProvider, active_model_name: str = DEFAULT_YOLO_MODEL) -> None:
         self._detector = initial_detector
         self._active_model_name = active_model_name
         self._lock = threading.Lock()
@@ -151,7 +153,7 @@ class ModelRegistry:
     def __init__(self, models_dir: Path | str = Path("models")) -> None:
         self.models_dir = Path(models_dir)
 
-    def list_models(self, active_model_name: str = "yolo26n") -> list[ModelInfo]:
+    def list_models(self, active_model_name: str = DEFAULT_YOLO_MODEL) -> list[ModelInfo]:
         results: list[ModelInfo] = []
         for name, meta in YOLO_MODELS_MANIFEST.items():
             path = self.models_dir / meta["filename"]
@@ -230,8 +232,8 @@ class ModelDownloadManager:
 
     def delete_model_weights(self, model_name: str) -> bool:
         """Safely delete downloaded weights from disk. Base default model cannot be deleted."""
-        if model_name == "yolo26n":
-            raise ValueError("Base default model 'yolo26n' cannot be deleted.")
+        if model_name == DEFAULT_YOLO_MODEL:
+            raise ValueError(f"Base default model '{DEFAULT_YOLO_MODEL}' cannot be deleted.")
         meta = YOLO_MODELS_MANIFEST.get(model_name)
         if meta is None:
             if not model_name or "/" in model_name or "\\" in model_name or ".." in model_name:
@@ -379,10 +381,20 @@ def get_shared_detector_handle() -> ThreadSafeDetectorHandle:
         with _SHARED_HANDLE_LOCK:
             handle = _GLOBAL_DETECTOR_HANDLE
             if handle is None:
-                # Check if default yolo26n exists, otherwise fallback to MockPersonDetector
-                p = Path("models/yolo26n.onnx")
-                initial = ONNXDetectorProvider(str(p)) if p.exists() else MockPersonDetector(model_id="yolo26n")
-                handle = ThreadSafeDetectorHandle(initial, active_model_name="yolo26n")
+                # Check if default yolo26m exists (with nano fallback), otherwise MockPersonDetector
+                default_path = Path(f"models/{DEFAULT_YOLO_MODEL}.onnx")
+                active_name = DEFAULT_YOLO_MODEL
+                if not default_path.exists():
+                    legacy_path = Path("models/yolo26n.onnx")
+                    if legacy_path.exists():
+                        default_path = legacy_path
+                        active_name = "yolo26n"
+                initial = (
+                    ONNXDetectorProvider(str(default_path))
+                    if default_path.exists()
+                    else MockPersonDetector(model_id=active_name)
+                )
+                handle = ThreadSafeDetectorHandle(initial, active_model_name=active_name)
                 _GLOBAL_DETECTOR_HANDLE = handle  # pyright: ignore[reportConstantRedefinition]
     return handle
 

@@ -32,10 +32,11 @@ data/settings.json
 *.pt
 *.onnx
 !models/*.onnx
-models/yolo26[smlx]*.onnx
+models/yolo26[nslx]*.onnx
 models/ocr/
 !models/.gitkeep
 !data/.gitkeep
+data/model_cache/
 server*.log
 *.log
 frontend/ui-inspection-output/

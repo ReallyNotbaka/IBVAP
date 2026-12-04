@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from ibvap.api.auth import require_api_token
 from ibvap.core.detector import MockPersonDetector, ONNXDetectorProvider
 from ibvap.core.model_manager import (
+    DEFAULT_YOLO_MODEL,
     YOLO_MODELS_MANIFEST,
     get_download_manager,
     get_model_registry,
@@ -206,10 +207,10 @@ async def upload_model_file(
 @router.delete("/{model_name}/weights")
 def delete_model_weights(model_name: str, _auth: bool = Depends(require_api_token)) -> dict[str, Any]:
     # Task 1 P0: mutating route now behind API-token guard.
-    if model_name == "yolo26n":
+    if model_name == DEFAULT_YOLO_MODEL:
         raise HTTPException(
             status_code=400,
-            detail="Cannot delete base default model 'yolo26n'.",
+            detail=f"Cannot delete base default model '{DEFAULT_YOLO_MODEL}'.",
         )
     meta = YOLO_MODELS_MANIFEST.get(model_name)
     if not meta:
