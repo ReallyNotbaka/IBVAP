@@ -7,7 +7,7 @@ from dataclasses import asdict
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, HttpUrl, TypeAdapter
+from pydantic import BaseModel, Field, HttpUrl, TypeAdapter, field_validator
 
 from ibvap.api.auth import require_api_token
 from ibvap.core.dispatcher import (
@@ -17,7 +17,7 @@ from ibvap.core.dispatcher import (
     test_webhook_connection,
     validate_webhook_url,
 )
-from ibvap.core.ssrf import SSRFError
+from ibvap.core.ssrf import DEFAULT_ALLOWED_PORTS, SSRFError, normalize_allowed_ports
 
 router = APIRouter(prefix="/api/v1/system", tags=["system"])
 
@@ -29,6 +29,14 @@ class SettingsUpdate(BaseModel):
     detection_confidence_threshold: float | None = Field(default=None, ge=0.1, le=0.95)
     loiter_cooldown_seconds: float | None = Field(default=None, ge=1.0, le=300.0)
     evidence_retention_days: int | None = Field(default=None, ge=1, le=365)
+    allowed_stream_ports: list[int] | None = None
+
+    @field_validator("allowed_stream_ports")
+    @classmethod
+    def _validate_ports(cls, v: list[int] | None) -> list[int] | None:
+        if v is None:
+            return None
+        return normalize_allowed_ports(v)
 
 
 class WebhookTestRequest(BaseModel):
@@ -46,6 +54,8 @@ async def get_system_settings() -> dict[str, Any]:
         "detection_confidence_threshold": s.detection_confidence_threshold,
         "loiter_cooldown_seconds": s.loiter_cooldown_seconds,
         "evidence_retention_days": s.evidence_retention_days,
+        "allowed_stream_ports": list(s.allowed_stream_ports),
+        "default_allowed_stream_ports": sorted(DEFAULT_ALLOWED_PORTS),
     }
 
 
@@ -109,9 +119,20 @@ async def update_system_settings(body: SettingsUpdate, _auth: bool = Depends(req
             if "evidence_retention_days" in fields and body.evidence_retention_days is not None
             else current.evidence_retention_days
         ),
+        allowed_stream_ports=(
+            list(body.allowed_stream_ports)
+            if "allowed_stream_ports" in fields and body.allowed_stream_ports is not None
+            else list(current.allowed_stream_ports)
+        ),
     )
     await asyncio.to_thread(save_settings, new_s)
-    return {"status": "saved", "settings": asdict(new_s)}
+    return {
+        "status": "saved",
+        "settings": {
+            **asdict(new_s),
+            "default_allowed_stream_ports": sorted(DEFAULT_ALLOWED_PORTS),
+        },
+    }
 
 
 @router.post("/webhook/test", response_model=dict[str, Any])

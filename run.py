@@ -163,7 +163,7 @@ def build_banner(host: str, port: int, hardware_info: str | None = None) -> str:
         f"  Interactive API : {url}/docs",
         f"  Health Status   : {url}/api/v1/health",
         f"  Compute Device  : {hw}",
-        "  Models Loaded   : YOLO26n (ONNX), YuNet Face, SFace Embedder",
+        "  Models Loaded   : YOLO26m (ONNX), YuNet Face, SFace Embedder",
         "  Persistence     : Async SQLAlchemy Engine",
         "=" * 66,
     ]
@@ -217,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
     os.environ.setdefault("IBVAP_DB__ALLOW_SQLITE_FALLBACK", "1")
     os.environ.setdefault(
         "IBVAP_MEDIA__SITE_CIDR_ALLOWLIST",
-        '["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"]',
+        '["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "192.0.0.0/24", "100.64.0.0/10"]',
     )
 
     # Verify frontend dist and build automatically when possible.

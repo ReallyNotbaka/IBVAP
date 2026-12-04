@@ -13,6 +13,7 @@ import contextlib
 import time
 import uuid
 from typing import Any, Literal, cast
+from urllib.parse import urlparse
 
 import av
 import structlog
@@ -48,6 +49,7 @@ from ibvap.core.ssrf import (
     resolve_and_validate,
     validate_endpoint,
 )
+from ibvap.core.stream_diagnostics import format_stream_error
 from ibvap.core.zone_engine import DEFAULT_ZONE, Zone
 from ibvap.services.stream_worker import (
     ACTIVE_PIPELINES,
@@ -56,6 +58,7 @@ from ibvap.services.stream_worker import (
     FRAME_VERSIONS,
     FRAMES,
     HEALTH,
+    LAST_FRAME_TS,
     MJPEG_BOUNDARY,
     MJPEG_CT,
     MJPEG_END,
@@ -179,6 +182,10 @@ def _run_test_stages(req: CameraTestRequest) -> CameraTestResponse:
     stages: list[dict[str, str]] = []
 
     def stage(name: str, status: str) -> None:
+        for item in stages:
+            if item["name"] == name:
+                item["status"] = status
+                return
         stages.append({"name": name, "status": status})
 
     req.endpoint = req.endpoint.strip().strip('"').strip("'")
@@ -349,43 +356,57 @@ def _run_test_stages(req: CameraTestRequest) -> CameraTestResponse:
             safe_message="Phone could not be reached",
             stages=stages,
         )
-    stage("Connecting", "ok")
 
-    # Stage 5: Authenticating
-    stage("Authenticating", "running")
-
-    # Stage 6: Inspecting stream
+    # Stage 5/6: Connect, authenticate, and inspect media stream
     try:
         probe, frames = probe_url(
             req.endpoint, timeout=3.0, max_frames=2, policy=policy, auth=(req.username, req.password)
         )
+        stage("Connecting", "ok")
         stage("Authenticating", "ok")
         stage("Inspecting stream", "ok")
         stage("Decoding first frame", "ok")
         stage("Measuring stability", "ok")
         stage("Preparing preview", "ok")
+        effective_endpoint = probe.resolved_endpoint or req.endpoint
+        probe_payload: dict[str, Any] = {
+            "codec": probe.codec,
+            "width": probe.width,
+            "height": probe.height,
+            "fps": probe.fps,
+            "pix_fmt": probe.pix_fmt,
+            "has_audio": probe.has_audio,
+            "warnings": probe.warnings,
+            "frames_decoded": len(frames),
+            "first_frame_pts": frames[0].pts if frames else None,
+            "preview_b64": frames[0].preview_b64 if frames else None,
+            "redacted_endpoint": redact_url(effective_endpoint),
+            "resolved_ips": ips,
+        }
+        if probe.resolved_endpoint:
+            res_parsed = urlparse(probe.resolved_endpoint)
+            res_path = res_parsed.path or ""
+            probe_payload["resolved_path"] = f"{res_path}?{res_parsed.query}" if res_parsed.query else res_path
         return CameraTestResponse(
             result="ok",
             reason_code=None,
             safe_message="Connection succeeded, preview ready",
             stages=stages,
-            probe={
-                "codec": probe.codec,
-                "width": probe.width,
-                "height": probe.height,
-                "fps": probe.fps,
-                "pix_fmt": probe.pix_fmt,
-                "has_audio": probe.has_audio,
-                "warnings": probe.warnings,
-                "frames_decoded": len(frames),
-                "first_frame_pts": frames[0].pts if frames else None,
-                "preview_b64": frames[0].preview_b64 if frames else None,
-                "redacted_endpoint": redact_url(req.endpoint),
-                "resolved_ips": ips,
-            },
+            probe=probe_payload,
         )
     except ProbeError as e:
-        if e.code == "auth_failed":
+        err_stage = e.stage if e.code != "auth_failed" else "Authenticating"
+        if err_stage == "Connecting":
+            stage("Connecting", "failed")
+            return CameraTestResponse(
+                result="unreachable",
+                reason_code=e.code,
+                safe_message=str(e),
+                stages=stages,
+                probe=None,
+            )
+        stage("Connecting", "ok")
+        if err_stage == "Authenticating":
             stage("Authenticating", "failed")
             return CameraTestResponse(
                 result="auth_failed",
@@ -398,12 +419,14 @@ def _run_test_stages(req: CameraTestRequest) -> CameraTestResponse:
         stage("Inspecting stream", "failed")
         code_map: dict[str, Literal["unreachable", "unsupported_media", "error"]] = {
             "no_video": "unsupported_media",
+            "unsupported_media": "unsupported_media",
             "no_frames": "unreachable",
             "open_failed": "unreachable",
         }
         result = code_map.get(e.code, "error")
         return CameraTestResponse(result=result, reason_code=e.code, safe_message=str(e), stages=stages, probe=None)
     except SSRFError as e:
+        stage("Connecting", "ok")
         stage("Inspecting stream", "failed")
         return CameraTestResponse(
             result="blocked" if e.code.startswith("blocked") else "error",
@@ -413,8 +436,9 @@ def _run_test_stages(req: CameraTestRequest) -> CameraTestResponse:
             probe=None,
         )
     except Exception as e:
-        stage("Inspecting stream", "failed")
-        return CameraTestResponse(result="error", reason_code="probe_failed", safe_message=str(e), stages=stages)
+        _, err_stage, safe_msg = format_stream_error(e, req.endpoint)
+        stage(err_stage, "failed")
+        return CameraTestResponse(result="error", reason_code="probe_failed", safe_message=safe_msg, stages=stages)
 
 
 @router.post("/test", response_model=CameraTestResponse)
@@ -570,14 +594,18 @@ async def camera_stream(camera_id: str) -> StreamingResponse:
 
         last_version = -1
         try:
-            while camera_id in CAMERAS:
+            while True:
+                cam = CAMERAS.get(camera_id)
+                if cam is None or cam.get("observed_state") == "DISABLED" or cam.get("desired_state") == "DISABLED":
+                    break
                 try:
                     await asyncio.wait_for(frame_event.wait(), timeout=0.5)
                 except TimeoutError:
-                    if camera_id not in CAMERAS:
-                        break
                     continue
                 frame_event.clear()
+                cam = CAMERAS.get(camera_id)
+                if cam is None or cam.get("observed_state") == "DISABLED" or cam.get("desired_state") == "DISABLED":
+                    break
                 current_version = FRAME_VERSIONS.get(camera_id, 0)
                 if current_version != last_version:
                     frame = FRAMES.get(camera_id)
@@ -621,20 +649,23 @@ async def camera_stream(camera_id: str) -> StreamingResponse:
 
 @router.get("/{camera_id}/observations", response_model=dict[str, Any])
 async def camera_observations(camera_id: str) -> dict[str, Any]:
-    if camera_id not in CAMERAS:
+    cam = CAMERAS.get(camera_id)
+    if cam is None:
         raise HTTPException(status_code=404, detail={"code": "camera_not_found", "message": "Camera not found"})
-    return OBSERVATIONS.get(
-        camera_id,
-        {
-            "aspect_ratio": None,
-            "frame_width": None,
-            "frame_height": None,
-            "detections": [],
-            "tracks": [],
-            "faces": [],
-            "frame_at": None,
-        },
-    )
+    empty_obs: dict[str, Any] = {
+        "aspect_ratio": None,
+        "frame_width": None,
+        "frame_height": None,
+        "detections": [],
+        "tracks": [],
+        "faces": [],
+        "plates": [],
+        "plate_detections": [],
+        "frame_at": None,
+    }
+    if cam.get("observed_state") == "DISABLED" or cam.get("desired_state") == "DISABLED":
+        return empty_obs
+    return OBSERVATIONS.get(camera_id, empty_obs)
 
 
 @router.put("/{camera_id}/fence", response_model=dict[str, Any])
@@ -897,6 +928,7 @@ async def enable_camera(camera_id: str, _auth: bool = Depends(require_api_token)
         CameraState.UNREACHABLE,
         CameraState.UNSUPPORTED_MEDIA,
     }:
+        sm.retry_count = 0
         sm.transition(CameraState.DRAFT, reason="enable", safe_message="Enabled")
         sm.transition(CameraState.VALIDATING, reason="enable", safe_message="Validating")
         sm.transition(CameraState.SAVING, reason="enable", safe_message="Saving")
@@ -904,6 +936,9 @@ async def enable_camera(camera_id: str, _auth: bool = Depends(require_api_token)
         sm.transition(CameraState.STREAMING, reason="streaming", safe_message="Streaming")
         cam["observed_state"] = sm.state.value
         cam["desired_state"] = "STREAMING"
+    OBSERVATIONS.pop(camera_id, None)
+    LAST_FRAME_TS.pop(camera_id, None)
+    FRAMES.pop(camera_id, None)
     is_synthetic = bool(cam.get("endpoint", "").startswith("synthetic://"))
     if not is_synthetic:
         await asyncio.to_thread(start_camera_worker, camera_id)
@@ -923,10 +958,35 @@ async def disable_camera(camera_id: str, _auth: bool = Depends(require_api_token
         raise HTTPException(status_code=404, detail={"code": "camera_not_found", "message": "Camera not found"})
     sm = STATE_MACHINES.get(camera_id)
     if sm:
-        sm.disable()
+        # Idempotent disable: repeated Stop clicks on an already-disabled camera
+        # must return cleanly instead of raising Illegal transition -> 500.
+        if not sm.is_disabled():
+            if sm.can_transition(CameraState.DISABLED):
+                sm.disable()
+            else:
+                sm.state = CameraState.DISABLED
         cam["observed_state"] = sm.state.value
         cam["desired_state"] = "DISABLED"
+    else:
+        cam["observed_state"] = "DISABLED"
+        cam["desired_state"] = "DISABLED"
+    OBSERVATIONS.pop(camera_id, None)
+    LAST_FRAME_TS.pop(camera_id, None)
+    FRAMES.pop(camera_id, None)
+    FRAME_VERSIONS.pop(camera_id, None)
+    ACTIVE_PIPELINES.pop(camera_id, None)
+    with STREAM_SUBSCRIBERS_LOCK:
+        subs = list(STREAM_SUBSCRIBERS.get(camera_id, set()))
+    for loop, event in subs:
+        if not loop.is_closed():
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(event.set)
     await asyncio.to_thread(stop_worker, camera_id)
+    OBSERVATIONS.pop(camera_id, None)
+    LAST_FRAME_TS.pop(camera_id, None)
+    FRAMES.pop(camera_id, None)
+    FRAME_VERSIONS.pop(camera_id, None)
+    ACTIVE_PIPELINES.pop(camera_id, None)
     try:
         from ibvap.services.persistence import save_camera_to_db
 
@@ -948,13 +1008,22 @@ async def reconnect_camera(camera_id: str, _auth: bool = Depends(require_api_tok
                 status_code=400, detail={"code": "camera_disabled", "message": "Disabled camera cannot be reconnected"}
             )
         try:
-            sm.transition(CameraState.RECONNECTING, reason="reconnect", safe_message="Reconnecting")
-            sm.transition(CameraState.CONNECTING, reason="connect", safe_message="Connecting")
-            sm.transition(CameraState.STREAMING, reason="streaming", safe_message="Streaming")
+            if sm.state == CameraState.RECONNECTING:
+                sm.transition(CameraState.CONNECTING, reason="connect", safe_message="Connecting")
+                sm.transition(CameraState.STREAMING, reason="streaming", safe_message="Streaming")
+            elif sm.state == CameraState.CONNECTING:
+                sm.transition(CameraState.STREAMING, reason="streaming", safe_message="Streaming")
+            else:
+                sm.transition(CameraState.RECONNECTING, reason="reconnect", safe_message="Reconnecting")
+                sm.transition(CameraState.CONNECTING, reason="connect", safe_message="Connecting")
+                sm.transition(CameraState.STREAMING, reason="streaming", safe_message="Streaming")
             cam["stream_epoch"] = sm.stream_epoch
             cam["observed_state"] = sm.state.value
         except ValueError as e:
             raise HTTPException(status_code=400, detail={"code": "invalid_transition", "message": str(e)}) from e
+    OBSERVATIONS.pop(camera_id, None)
+    LAST_FRAME_TS.pop(camera_id, None)
+    FRAMES.pop(camera_id, None)
     await asyncio.to_thread(restart_camera_worker, camera_id)
     try:
         from ibvap.services.persistence import save_camera_to_db
@@ -981,6 +1050,7 @@ async def delete_camera(camera_id: str, _auth: bool = Depends(require_api_token)
     FRAME_VERSIONS.pop(camera_id, None)
     FRAME_CONDITIONS.pop(camera_id, None)
     OBSERVATIONS.pop(camera_id, None)
+    LAST_FRAME_TS.pop(camera_id, None)
     ACTIVE_PIPELINES.pop(camera_id, None)
     PLAYBACK.pop(camera_id, None)
     if cam.get("temporary") and cam.get("protocol") == "file":
@@ -1009,11 +1079,15 @@ async def camera_health(camera_id: str) -> dict[str, Any]:
     sm = STATE_MACHINES.get(camera_id)
     samples = HEALTH.get(camera_id, [])
     now = time.time()
+    latest_frame_ts = LAST_FRAME_TS.get(camera_id, 0.0)
     formatted_samples: list[dict[str, Any]] = []
-    for s in samples[-10:]:
+    tail = samples[-10:]
+    for idx, s in enumerate(tail):
         s_copy = dict(s)
         if "_ts" in s_copy:
-            s_copy["last_frame_age_ms"] = max(0, int((now - s_copy.pop("_ts")) * 1000))
+            raw_ts = float(s_copy.pop("_ts"))
+            eff_ts = max(raw_ts, latest_frame_ts) if idx == len(tail) - 1 else raw_ts
+            s_copy["last_frame_age_ms"] = max(0, int((now - eff_ts) * 1000))
         formatted_samples.append(s_copy)
     return {
         "camera_id": camera_id,

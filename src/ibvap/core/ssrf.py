@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import ssl
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 # Blocked networks per spec 21.1 - always deny
@@ -43,6 +45,22 @@ _DEFAULT_ALLOWED_PORTS: frozenset[int] = frozenset(
     {80, 443, 554, 8554, 4747, 8080, 8000, 8081, 8082, 8008, 8888, 5544, 7070, 7447, 9997, 1935}
 )
 DEFAULT_ALLOWED_PORTS: frozenset[int] = _DEFAULT_ALLOWED_PORTS
+
+
+def normalize_allowed_ports(ports: Iterable[object]) -> list[int]:
+    """Validate and sort TCP port numbers (1..65535), removing duplicates."""
+    valid: set[int] = set()
+    for item in ports:
+        if isinstance(item, bool) or not isinstance(item, (int, str)):
+            raise ValueError(f"Invalid port: {item!r}")
+        try:
+            port = int(item)
+        except ValueError as exc:
+            raise ValueError(f"Invalid port: {item!r}") from exc
+        if port < 1 or port > 65535:
+            raise ValueError(f"Port {port} out of range (1..65535)")
+        valid.add(port)
+    return sorted(valid)
 
 
 @dataclass(frozen=True)
@@ -138,7 +156,7 @@ def _check_host_and_port(parsed: urllib.parse.ParseResult, policy: SSRFPolicy) -
         raise SSRFError("invalid_url", "Invalid port in endpoint URL") from None
     # if port not explicit, default ports are implied - check implicit?
     if port is not None and port not in effective_ports:
-        raise SSRFError("blocked_port", "Port is not in allowlist")
+        raise SSRFError("blocked_port", f"Port {port} is not in allowlist")
 
 
 _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
@@ -300,7 +318,10 @@ def check_http_redirect(
         base_headers = {"User-Agent": "IBVAP-Probe/1.0"}
 
     location: str | None = None
-    opener = urllib.request.build_opener(_NoRedirect)
+    ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ssl_ctx.check_hostname = False
+    ssl_ctx.verify_mode = ssl.CERT_NONE
+    opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=ssl_ctx))
     for method in ("HEAD", "GET"):
         headers = dict(base_headers)
         if method == "GET":

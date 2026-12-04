@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from functools import lru_cache
 from typing import Any
 
 import structlog
@@ -10,26 +11,37 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from ibvap.api.auth import require_api_token
-from ibvap.events.outbox import acknowledge_events, clear_events, list_events, list_outbox
+from ibvap.events.outbox import (
+    acknowledge_events,
+    clear_events,
+    list_events,
+    list_outbox,
+    try_get_recent_events_page,
+)
 
 logger = structlog.get_logger(__name__)
 
 router = APIRouter(prefix="/api/v1/events", tags=["events"])
 
 
+@lru_cache(maxsize=16384)
+def _parse_iso_timestamp(val: str) -> float:
+    try:
+        return float(val)
+    except ValueError:
+        try:
+            return datetime.fromisoformat(val).timestamp()
+        except Exception:
+            return 0.0
+
+
 def _parse_timestamp(val: Any) -> float:
-    if val is None:
-        return 0.0
-    if isinstance(val, (int, float)):
+    if isinstance(val, float):
+        return val
+    if isinstance(val, int):
         return float(val)
     if isinstance(val, str):
-        try:
-            return float(val)
-        except ValueError:
-            try:
-                return datetime.fromisoformat(val).timestamp()
-            except Exception:
-                return 0.0
+        return _parse_iso_timestamp(val)
     return 0.0
 
 
@@ -58,6 +70,18 @@ async def get_events(
             status_code=422,
             detail={"code": "invalid_tab", "message": f"Unknown events tab: {tab!r}"},
         )
+    if (
+        (tab_clean is None or tab_clean == "all")
+        and camera_id is None
+        and not exclude_types
+        and event_type is None
+        and include_acknowledged
+    ):
+        fast_page = try_get_recent_events_page(limit, offset)
+        if fast_page is not None:
+            items, total = fast_page
+            return {"items": items, "total": total, "limit": limit, "offset": offset}
+
     raw = list_events()
     # Hoist filter keys out of the loop (avoids per-event lower()/strip()).
     event_type_lower = event_type.lower() if event_type else None
@@ -70,6 +94,10 @@ async def get_events(
     want_system = tab_clean in _SYSTEM_TABS if tab_clean else False
 
     matches: list[dict[str, Any]] = []
+    match_ts: list[float] = []
+    prev_ts = -1e100
+    strictly_ascending = True
+    parse_ts = _parse_timestamp
     for ev in raw:
         if not include_acknowledged and bool(ev.get("acknowledged", False)):
             continue
@@ -96,9 +124,20 @@ async def get_events(
             ):
                 continue
 
+        ts = parse_ts(ev.get("created_at"))
+        if ts <= prev_ts:
+            strictly_ascending = False
+        prev_ts = ts
         matches.append(ev)
+        match_ts.append(ts)
 
-    matches.sort(key=lambda ev: _parse_timestamp(ev.get("created_at")), reverse=True)
+    if len(matches) > 1:
+        if strictly_ascending:
+            matches.reverse()
+        else:
+            # Sort indices using pre-parsed float timestamps (preserves stable tie order)
+            order = sorted(range(len(matches)), key=lambda i: match_ts[i], reverse=True)
+            matches = [matches[i] for i in order]
     total = len(matches)
     # Task 5: bounded page (OOM-safe on large fleets) + total for UI paging.
     return {"items": matches[offset : offset + limit], "total": total, "limit": limit, "offset": offset}

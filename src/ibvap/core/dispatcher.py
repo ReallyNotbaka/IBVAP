@@ -7,13 +7,20 @@ import json
 import logging
 import time
 import urllib.parse
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 
-from ibvap.core.ssrf import SSRFError, SSRFPolicy, resolve_and_validate, validate_endpoint
+from ibvap.core.ssrf import (
+    DEFAULT_ALLOWED_PORTS,
+    SSRFError,
+    SSRFPolicy,
+    normalize_allowed_ports,
+    resolve_and_validate,
+    validate_endpoint,
+)
 
 SETTINGS_PATH = Path("data/settings.json")
 logger = logging.getLogger(__name__)
@@ -113,6 +120,7 @@ class SystemSettings:
     detection_confidence_threshold: float = 0.45
     loiter_cooldown_seconds: float = 10.0
     evidence_retention_days: int = 90
+    allowed_stream_ports: list[int] = field(default_factory=lambda: sorted(DEFAULT_ALLOWED_PORTS))
 
 
 _CURRENT_SETTINGS = SystemSettings()
@@ -124,6 +132,12 @@ def load_settings() -> SystemSettings:
     if SETTINGS_PATH.exists():
         try:
             data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            raw_ports = data.get("allowed_stream_ports")
+            ports = (
+                normalize_allowed_ports(cast("list[object]", raw_ports))
+                if isinstance(raw_ports, list)
+                else sorted(DEFAULT_ALLOWED_PORTS)
+            )
             _CURRENT_SETTINGS = SystemSettings(  # pyright: ignore[reportConstantRedefinition]
                 c2_webhook_url=data.get("c2_webhook_url"),
                 c2_webhook_enabled=bool(data.get("c2_webhook_enabled", False)),
@@ -131,6 +145,7 @@ def load_settings() -> SystemSettings:
                 detection_confidence_threshold=float(data.get("detection_confidence_threshold", 0.45)),
                 loiter_cooldown_seconds=float(data.get("loiter_cooldown_seconds", 10.0)),
                 evidence_retention_days=int(data.get("evidence_retention_days", 90)),
+                allowed_stream_ports=ports,
             )
         except Exception as e:
             logger.warning("Failed to load settings from %s: %s", SETTINGS_PATH, e)

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import threading
 import time
 import uuid
@@ -51,6 +52,9 @@ _DEDUP_EVENT_INDEX: dict[str, dict[str, Any]] = {}
 _DEDUP_OUTBOX_INDEX: dict[str, OutboxEntry] = {}
 _OUTBOX_ID_INDEX: dict[str, OutboxEntry] = {}
 _INFLIGHT_OUTBOX_IDS: set[str] = set()
+_LAST_EVENT_TS: float = -1e100
+_EVENTS_STRICTLY_ASC: bool = True
+_EVENTS_TRACKED_COUNT: int = 0
 
 
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
@@ -81,6 +85,7 @@ def transactional_write(
     preserves the legacy random-uuid behavior.
     """
     with _LOCK:
+        global _LAST_EVENT_TS, _EVENTS_STRICTLY_ASC, _EVENTS_TRACKED_COUNT
         if dedup_key:
             existing = _DEDUP_OUTBOX_INDEX.get(dedup_key)
             if existing is not None and _DEDUP_EVENT_INDEX.get(dedup_key) is not None:
@@ -90,6 +95,18 @@ def transactional_write(
         event["dedup_key"] = dedup_key
         if event.get("created_at") is None:
             event["created_at"] = time.time()
+        created_raw = event["created_at"]
+        if len(_EVENTS) != _EVENTS_TRACKED_COUNT:
+            _EVENTS_STRICTLY_ASC = False  # pyright: ignore[reportConstantRedefinition]
+        if _EVENTS_STRICTLY_ASC and isinstance(created_raw, (int, float)):
+            created_f = float(created_raw)
+            if created_f > _LAST_EVENT_TS:
+                _LAST_EVENT_TS = created_f  # pyright: ignore[reportConstantRedefinition]
+            else:
+                _EVENTS_STRICTLY_ASC = False  # pyright: ignore[reportConstantRedefinition]
+        else:
+            _EVENTS_STRICTLY_ASC = False  # pyright: ignore[reportConstantRedefinition]
+
         _EVENTS.append(event)
         entry = OutboxEntry(
             id=str(entry_id) if entry_id is not None else str(uuid.uuid4()),
@@ -109,6 +126,8 @@ def transactional_write(
             e_key = evicted_evt.get("dedup_key")
             if e_key and _DEDUP_EVENT_INDEX.get(e_key) is evicted_evt:
                 _DEDUP_EVENT_INDEX.pop(e_key, None)
+
+        _EVENTS_TRACKED_COUNT = len(_EVENTS)  # pyright: ignore[reportConstantRedefinition]
 
         # Evict oldest outbox entries if exceeding MAX_OUTBOX (O(1) popleft)
         while len(_OUTBOX) > MAX_OUTBOX:
@@ -252,6 +271,18 @@ def list_events() -> list[dict[str, Any]]:
         return list(_EVENTS)
 
 
+def try_get_recent_events_page(limit: int, offset: int) -> tuple[list[dict[str, Any]], int] | None:
+    """Fast O(limit) reverse page when all events are monotonically timestamped in insertion order."""
+    with _LOCK:
+        if not _EVENTS_STRICTLY_ASC or len(_EVENTS) != _EVENTS_TRACKED_COUNT:
+            return None
+        total = len(_EVENTS)
+        if offset >= total or limit <= 0:
+            return [], total
+        items = list(itertools.islice(reversed(_EVENTS), offset, offset + limit))
+        return items, total
+
+
 def list_outbox(status: str | None = None) -> list[OutboxEntry]:
     with _LOCK:
         if status:
@@ -309,14 +340,19 @@ def acknowledge_events(
 
 
 def clear_events() -> int:
+    global _LAST_EVENT_TS, _EVENTS_STRICTLY_ASC, _EVENTS_TRACKED_COUNT
     with _LOCK:
         count = len(_EVENTS)
         _EVENTS.clear()
         _DEDUP_EVENT_INDEX.clear()
+        _LAST_EVENT_TS = -1e100  # pyright: ignore[reportConstantRedefinition]
+        _EVENTS_STRICTLY_ASC = True  # pyright: ignore[reportConstantRedefinition]
+        _EVENTS_TRACKED_COUNT = 0  # pyright: ignore[reportConstantRedefinition]
         return count
 
 
 def clear_all() -> None:
+    global _LAST_EVENT_TS, _EVENTS_STRICTLY_ASC, _EVENTS_TRACKED_COUNT
     with _LOCK:
         _EVENTS.clear()
         _OUTBOX.clear()
@@ -324,6 +360,9 @@ def clear_all() -> None:
         _DEDUP_OUTBOX_INDEX.clear()
         _OUTBOX_ID_INDEX.clear()
         _INFLIGHT_OUTBOX_IDS.clear()
+        _LAST_EVENT_TS = -1e100  # pyright: ignore[reportConstantRedefinition]
+        _EVENTS_STRICTLY_ASC = True  # pyright: ignore[reportConstantRedefinition]
+        _EVENTS_TRACKED_COUNT = 0  # pyright: ignore[reportConstantRedefinition]
 
 
 OUTBOX_LOCK = _LOCK
