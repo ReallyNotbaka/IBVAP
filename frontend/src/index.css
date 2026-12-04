@@ -8,7 +8,7 @@
 }
 
 :root {
-  color-scheme: light;
+  color-scheme: light dark;
   --bg-canvas: #edf0ee;
   --bg-surface: #f7f9f8;
   --bg-elevated: #ffffff;
@@ -57,6 +57,14 @@
 
   accent-color: var(--accent);
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
 }
 
 .dark {
@@ -319,7 +327,7 @@
 .topbar-link.active::after {
   position: absolute;
   inset-inline: 0.65rem;
-  bottom: -0.58rem;
+  bottom: 0;
   height: 2px;
   content: "";
   background: var(--accent);
@@ -575,6 +583,30 @@
   box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 22%, transparent);
 }
 
+.ui-input[aria-invalid="true"],
+.ui-input:user-invalid {
+  border-color: var(--signal);
+  background: color-mix(in oklab, var(--signal-soft) 55%, var(--bg-elevated));
+}
+
+.ui-input[aria-invalid="true"]:focus,
+.ui-input:user-invalid:focus {
+  border-color: var(--signal);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--signal) 20%, transparent);
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
 .ui-select {
   cursor: pointer;
 }
@@ -628,10 +660,10 @@
 /* Unified tab bar */
 .ui-tabs {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.25rem;
   border-bottom: 1px solid var(--line);
-  overflow-x: auto;
 }
 
 .ui-tab {
@@ -644,13 +676,22 @@
   color: var(--ink-muted);
   background: transparent;
   border: none;
-  border-bottom: 2px solid transparent;
   border-radius: var(--r-control) var(--r-control) 0 0;
   font-size: 0.8125rem;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
-  transition: color var(--motion-ui), background-color var(--motion-ui), border-color var(--motion-ui);
+  transition: color var(--motion-ui), background-color var(--motion-ui);
+}
+
+.ui-tab::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0.45rem;
+  bottom: 0;
+  height: 0;
+  border-bottom: 2px solid transparent;
+  transition: border-color var(--motion-ui);
 }
 
 .ui-tab:hover {
@@ -658,9 +699,33 @@
   background: var(--bg-recessed);
 }
 
-.ui-tab.active {
+.ui-tab.active,
+.ui-tab[aria-selected="true"] {
   color: var(--ink-strong);
+}
+
+.ui-tab.active::after,
+.ui-tab[aria-selected="true"]::after {
   border-bottom-color: var(--accent);
+}
+
+/* Visually hidden helper for accessible native file inputs & labels */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.ui-dropzone:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-color: var(--accent);
 }
 
 /* Segmented control well */
@@ -951,6 +1016,10 @@ dialog.ui-dialog::backdrop {
   box-shadow: var(--shadow-overlay);
 }
 
+.overlay-bracket {
+  transition: stroke 200ms ease;
+}
+
 .font-mono,
 code,
 pre {
@@ -971,7 +1040,7 @@ pre {
   }
 }
 
-@media (max-width: 840px) {
+@media (max-width: 980px) {
   .topbar {
     flex-wrap: wrap;
     gap: 0.5rem;
@@ -982,9 +1051,11 @@ pre {
   }
   .topbar > div:last-child {
     width: 100%;
-    justify-content: flex-end;
-    overflow-x: auto;
+    justify-content: flex-start;
   }
+}
+
+@media (max-width: 840px) {
   .gg-split-workspace {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1016,7 +1087,7 @@ pre {
   }
   .topbar-link.active::after {
     inset-inline: 0.45rem;
-    bottom: -0.48rem;
+    bottom: 0;
   }
   .content-area,
   .cockpit-shell .content-area {

@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useState, useEffect, useMemo } from "react";
+import React, { memo, useCallback, useId, useState, useEffect, useMemo } from "react";
 import {
   useModels,
   activateModel,
@@ -20,6 +20,9 @@ import {
   TrashIcon,
 } from "./Icons";
 import { ModalShell } from "./ui/ModalShell";
+import { handleTabListKeyDown } from "../lib/a11y";
+
+const MODEL_TABS = ["models", "usb"] as const;
 
 interface ModelSelectorModalProps {
   isOpen: boolean;
@@ -28,8 +31,14 @@ interface ModelSelectorModalProps {
 
 export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onClose }: ModelSelectorModalProps) {
   const qc = useQueryClient();
+  const tabModelsId = useId();
+  const tabUsbId = useId();
+  const panelModelsId = useId();
+  const panelUsbId = useId();
+  const variantSelectId = useId();
+  const usbFileId = useId();
   const { data: modelData, isLoading } = useModels(isOpen);
-  const activeModel = modelData?.active_model || "yolo26n";
+  const activeModel = modelData?.active_model || "yolo26m";
 
   const [activeTab, setActiveTab] = useState<"models" | "usb">("models");
   const [selectedForDownload, setSelectedForDownload] = useState<ModelItem | null>(null);
@@ -130,8 +139,8 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
 
   const handleDeleteWeights = useCallback(
     async (model: ModelItem) => {
-      if (model.name === "yolo26n") {
-        setActionError("Base default model 'yolo26n' cannot be deleted.");
+      if (model.name === "yolo26m") {
+        setActionError("Base default model 'yolo26m' cannot be deleted.");
         return;
       }
       if (model.is_active) {
@@ -193,9 +202,19 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
       icon={<CpuIcon className="w-5 h-5" />}
       maxWidth="44rem"
       tabs={
-        <div className="ui-tabs border-b-0">
+        <div
+          role="tablist"
+          aria-label="Model selector views"
+          onKeyDown={(e) => handleTabListKeyDown(e, MODEL_TABS, activeTab, setActiveTab)}
+          className="ui-tabs border-b-0"
+        >
           <button
             type="button"
+            role="tab"
+            id={tabModelsId}
+            aria-selected={activeTab === "models"}
+            aria-controls={panelModelsId}
+            tabIndex={activeTab === "models" ? 0 : -1}
             onClick={() => setActiveTab("models")}
             className={`ui-tab ${activeTab === "models" ? "active" : ""}`}
           >
@@ -203,6 +222,11 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
           </button>
           <button
             type="button"
+            role="tab"
+            id={tabUsbId}
+            aria-selected={activeTab === "usb"}
+            aria-controls={panelUsbId}
+            tabIndex={activeTab === "usb" ? 0 : -1}
             onClick={() => setActiveTab("usb")}
             className={`ui-tab ${activeTab === "usb" ? "active" : ""}`}
           >
@@ -259,7 +283,7 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
         )}
 
         {activeTab === "models" ? (
-          <div className="space-y-3">
+          <div role="tabpanel" id={panelModelsId} aria-labelledby={tabModelsId} className="space-y-3">
             {isLoading ? (
               <div className="py-12 text-center text-xs text-[var(--ink-muted)]">
                 Loading model catalog...
@@ -334,7 +358,7 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
                           >
                             {activating ? "Switching..." : "Activate"}
                           </button>
-                          {m.name !== "yolo26n" && (
+                          {m.name !== "yolo26m" && (
                             <button
                               type="button"
                               onClick={() => handleDeleteWeights(m)}
@@ -365,7 +389,7 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
             )}
           </div>
         ) : (
-          <form onSubmit={handleUsbUpload} className="space-y-4">
+          <form role="tabpanel" id={panelUsbId} aria-labelledby={tabUsbId} onSubmit={handleUsbUpload} className="space-y-4">
             <div className="ui-well p-3.5 text-xs text-[var(--ink-muted)] space-y-1">
               <div className="font-semibold text-[var(--ink-strong)]">
                 Air-Gapped / USB Weight Installation
@@ -377,14 +401,16 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
+              <label htmlFor={variantSelectId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
                 Target Model Architecture
               </label>
               <select
+                id={variantSelectId}
                 value={uploadTargetVariant}
                 onChange={(e) => setUploadTargetVariant(e.target.value)}
                 className="ui-select w-full cursor-pointer"
               >
+                <option value="yolo26n">YOLO26 Nano (yolo26n.onnx)</option>
                 <option value="yolo26s">YOLO26 Small (yolo26s.onnx)</option>
                 <option value="yolo26m">YOLO26 Medium (yolo26m.onnx)</option>
                 <option value="yolo26l">YOLO26 Large (yolo26l.onnx)</option>
@@ -393,10 +419,11 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
+              <span className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
                 ONNX Weight File
-              </label>
-              <div
+              </span>
+              <label
+                htmlFor={usbFileId}
                 onDragOver={(e) => {
                   e.preventDefault();
                   setIsDragging(true);
@@ -414,26 +441,26 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
                     setUploadFile(file);
                     setActionError("");
                     const lower = file.name.toLowerCase();
-                    if (lower.includes("yolo26s")) setUploadTargetVariant("yolo26s");
+                    if (lower.includes("yolo26n")) setUploadTargetVariant("yolo26n");
+                    else if (lower.includes("yolo26s")) setUploadTargetVariant("yolo26s");
                     else if (lower.includes("yolo26m")) setUploadTargetVariant("yolo26m");
                     else if (lower.includes("yolo26l")) setUploadTargetVariant("yolo26l");
                     else if (lower.includes("yolo26x")) setUploadTargetVariant("yolo26x");
                   }
                 }}
-                className={`border-2 border-dashed rounded-[var(--r-panel)] p-6 text-center transition-colors cursor-pointer ${
+                className={`ui-dropzone relative block border-2 border-dashed rounded-[var(--r-panel)] p-6 text-center transition-colors cursor-pointer ${
                   isDragging
                     ? "border-[var(--accent)] bg-[var(--accent-soft)]"
                     : uploadFile
                     ? "border-[var(--ok-border)] bg-[var(--ok-soft)]"
                     : "border-[var(--line-strong)] bg-[var(--bg-recessed)] hover:border-[var(--accent)]"
                 }`}
-                onClick={() => document.getElementById("usb-file-input")?.click()}
               >
                 <input
-                  id="usb-file-input"
+                  id={usbFileId}
                   type="file"
                   accept=".onnx"
-                  className="hidden"
+                  className="visually-hidden"
                   onChange={(e) => {
                     const file = e.target.files?.[0];
                     if (file) {
@@ -444,7 +471,8 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
                       setUploadFile(file);
                       setActionError("");
                       const lower = file.name.toLowerCase();
-                      if (lower.includes("yolo26s")) setUploadTargetVariant("yolo26s");
+                      if (lower.includes("yolo26n")) setUploadTargetVariant("yolo26n");
+                      else if (lower.includes("yolo26s")) setUploadTargetVariant("yolo26s");
                       else if (lower.includes("yolo26m")) setUploadTargetVariant("yolo26m");
                       else if (lower.includes("yolo26l")) setUploadTargetVariant("yolo26l");
                       else if (lower.includes("yolo26x")) setUploadTargetVariant("yolo26x");
@@ -470,12 +498,12 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
                         Click to select or drag & drop USB .onnx weights here
                       </p>
                       <p className="text-[11px] text-[var(--ink-muted)]">
-                        Supported architectures: YOLO26s, YOLO26m, YOLO26l, YOLO26x
+                        Supported architectures: YOLO26n, YOLO26s, YOLO26m, YOLO26l, YOLO26x
                       </p>
                     </div>
                   )}
                 </div>
-              </div>
+              </label>
             </div>
 
             <div className="flex justify-end gap-2 pt-3 border-t border-[var(--line)]">
@@ -507,9 +535,9 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
                 <DownloadIcon className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-[var(--ink-strong)]">
+                <h2 className="text-sm font-bold text-[var(--ink-strong)]">
                   Install Model Weights?
-                </h3>
+                </h2>
                 <p className="text-xs font-mono text-[var(--ink-muted)]">
                   {selectedForDownload.name} ({selectedForDownload.size_mb} MB)
                 </p>

@@ -334,7 +334,7 @@ test.describe('Perimeter Fence & Virtual Tripwire Workflow Test Suite', () => {
     await expect(intruderBox).toHaveAttribute('aria-label', 'ROI intruders with a purple outline');
 
     // 4. Verify parent group has purple filter glow
-    const filterContainer = livePlayer.locator('svg g[filter="url(#roi-intruder-glow)"]');
+    const filterContainer = livePlayer.locator('svg g[filter^="url(#roi-intruder-glow"]');
     await expect(filterContainer).toBeVisible();
 
     // 5. Verify clicking intruder box opens Quick Inspector showing "ROI Intruder" badge

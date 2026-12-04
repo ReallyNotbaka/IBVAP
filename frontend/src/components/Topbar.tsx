@@ -27,7 +27,7 @@ export function Topbar({
   const showBack = loc.pathname !== "/";
   const { data: suspects = [] } = useWatchlist();
   const { data: modelData } = useModels();
-  const activeModel = modelData?.active_model || "yolo26n";
+  const activeModel = modelData?.active_model || "yolo26m";
   const [muted, setMuted] = useState<boolean>(() => isAudioMuted());
 
   const handleToggleAudio = () => {
@@ -38,7 +38,7 @@ export function Topbar({
 
   return (
     <header className="topbar">
-      <div className="flex items-center gap-3.5">
+      <div className="flex items-center gap-2 sm:gap-3.5 min-w-0 flex-wrap">
         <Link
           to="/"
           aria-label="IBVAP landing page"
@@ -72,7 +72,7 @@ export function Topbar({
           </svg>
           <span className="brand-lockup">
             <span className="brand-name">IBVAP</span>
-            <span className="brand-subtitle">PERIMETER ANALYTICS</span>
+            <span className="brand-subtitle hidden sm:block">PERIMETER ANALYTICS</span>
           </span>
         </Link>
 
@@ -105,7 +105,7 @@ export function Topbar({
         </nav>
       </div>
 
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-1.5 flex-wrap">
         <button
           type="button"
           onClick={onOpenModels}

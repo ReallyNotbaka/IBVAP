@@ -5,7 +5,9 @@ import { TileHealth } from "./TileHealth";
 import {
   base,
   controlPlayback,
+  deleteCamera,
   disableCamera,
+  enableCamera,
   fetchCameraObservations,
   fetchPlayback,
   reconnectCamera,
@@ -116,6 +118,7 @@ export const CameraTile = memo(function CameraTile({
   const qc = useQueryClient();
   const fenceGlowId = `fence-line-glow-${useId().replace(/:/g, "")}`;
   const isDisabled = camera.observed_state === "DISABLED";
+  const [stopped, setStopped] = useState(false);
   const [selectedBox, setSelectedBox] = useState<Box | null>(null);
   const [targetThumb, setTargetThumb] = useState<string | null>(null);
   const [imgError, setImgError] = useState(false);
@@ -125,6 +128,7 @@ export const CameraTile = memo(function CameraTile({
   const [seekError, setSeekError] = useState<string | null>(null);
   const [visionMode, setVisionMode] = useState<TacticalVisionMode>("normal");
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
@@ -143,6 +147,7 @@ export const CameraTile = memo(function CameraTile({
 
   // Clear transient overlay/inspection state when switching cameras or epochs
   useEffect(() => {
+    setStopped(false);
     seekSeqRef.current += 1;
     smoothedTrackCoordsRef.current.clear();
     smoothedFaceCoordsRef.current.clear();
@@ -181,24 +186,39 @@ export const CameraTile = memo(function CameraTile({
   const { data: playback } = useQuery({
     queryKey: ["camera-playback", camera.id],
     queryFn: () => fetchPlayback(camera.id),
-    enabled: isFootage && !isDisabled,
-    refetchInterval: isFootage && pageVisible && !isDisabled ? 750 : false,
+    enabled: isFootage && !isDisabled && !stopped,
+    refetchInterval: isFootage && pageVisible && !isDisabled && !stopped ? 750 : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
+    retry: false,
   });
 
   const runTransport = useCallback(
     async (action: "pause" | "resume" | "restart" | "stop") => {
       setTransportBusy(true);
       setSeekError(null);
+      if (action === "stop") {
+        setStopped(true);
+        void qc.cancelQueries({ queryKey: ["camera-playback", camera.id] });
+        void qc.cancelQueries({ queryKey: ["camera-observations", camera.id] });
+        void qc.cancelQueries({ queryKey: ["camera-health", camera.id] });
+      }
       try {
         await controlPlayback(camera.id, action);
-        await qc.invalidateQueries({ queryKey: ["camera-playback", camera.id] });
         if (action === "stop") {
+          qc.removeQueries({ queryKey: ["camera-playback", camera.id] });
+          qc.removeQueries({ queryKey: ["camera-observations", camera.id] });
+          qc.removeQueries({ queryKey: ["camera-health", camera.id] });
+          qc.setQueryData<Camera[]>(["cameras"], (prev) =>
+            Array.isArray(prev) ? prev.filter((c) => c.id !== camera.id) : prev,
+          );
           await qc.invalidateQueries({ queryKey: ["cameras"] });
           onStopped?.();
+          return;
         }
+        await qc.invalidateQueries({ queryKey: ["camera-playback", camera.id] });
       } catch (err) {
+        if (action === "stop") setStopped(false);
         setSeekError(err instanceof Error ? err.message : `Playback ${action} failed.`);
       } finally {
         setTransportBusy(false);
@@ -207,7 +227,22 @@ export const CameraTile = memo(function CameraTile({
     [camera.id, onStopped, qc],
   );
 
+  // Clear transient overlays when camera becomes disabled, stopped, or unavailable
+  const suppressOverlays =
+    isDisabled || stopped || imgError || camera.observed_state === "OFFLINE";
+
+  useEffect(() => {
+    if (!suppressOverlays) return;
+    clearRetryTimer();
+    smoothedTrackCoordsRef.current.clear();
+    smoothedFaceCoordsRef.current.clear();
+    setSelectedBox(null);
+    setTargetThumb(null);
+  }, [suppressOverlays, clearRetryTimer]);
+
   const handleReconnect = useCallback(async () => {
+    if (actionBusy) return;
+    setActionBusy(true);
     errorCountRef.current = 0;
     setErrorCount(0);
     setRetryWaiting(false);
@@ -215,12 +250,19 @@ export const CameraTile = memo(function CameraTile({
     setImgError(false);
     setActionError(null);
     try {
-      await reconnectCamera(camera.id);
+      if (isDisabled) {
+        await enableCamera(camera.id);
+      } else {
+        await reconnectCamera(camera.id);
+      }
       await qc.invalidateQueries({ queryKey: ["cameras"] });
+      await qc.invalidateQueries({ queryKey: ["camera-health", camera.id] });
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Reconnect request failed.");
+    } finally {
+      setActionBusy(false);
     }
-  }, [camera.id, qc]);
+  }, [actionBusy, camera.id, isDisabled, qc]);
 
   // Pause → seek → resume so a seek never fights an actively playing stream.
   const handleSeek = useCallback(
@@ -255,14 +297,79 @@ export const CameraTile = memo(function CameraTile({
   );
 
   const handleDisable = useCallback(async () => {
+    if (actionBusy || isDisabled) return;
+    setActionBusy(true);
     setActionError(null);
+    smoothedTrackCoordsRef.current.clear();
+    smoothedFaceCoordsRef.current.clear();
+    setSelectedBox(null);
+    setTargetThumb(null);
+    void qc.cancelQueries({ queryKey: ["camera-observations", camera.id] });
+    void qc.cancelQueries({ queryKey: ["camera-health", camera.id] });
     try {
       await disableCamera(camera.id);
+      qc.removeQueries({ queryKey: ["camera-observations", camera.id] });
+      qc.removeQueries({ queryKey: ["camera-health", camera.id] });
+      qc.setQueryData<Camera[]>(["cameras"], (prev) =>
+        Array.isArray(prev)
+          ? prev.map((c) => (c.id === camera.id ? { ...c, observed_state: "DISABLED" } : c))
+          : prev,
+      );
       await qc.invalidateQueries({ queryKey: ["cameras"] });
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Disable camera failed.");
+    } finally {
+      setActionBusy(false);
     }
-  }, [camera.id, qc]);
+  }, [actionBusy, camera.id, isDisabled, qc]);
+
+  const handleEnable = useCallback(async () => {
+    if (actionBusy) return;
+    setActionBusy(true);
+    errorCountRef.current = 0;
+    setErrorCount(0);
+    setRetryWaiting(false);
+    setRetryStamp(Date.now());
+    setImgError(false);
+    setActionError(null);
+    try {
+      await enableCamera(camera.id);
+      qc.setQueryData<Camera[]>(["cameras"], (prev) =>
+        Array.isArray(prev)
+          ? prev.map((c) => (c.id === camera.id ? { ...c, observed_state: "STREAMING" } : c))
+          : prev,
+      );
+      await qc.invalidateQueries({ queryKey: ["cameras"] });
+      await qc.invalidateQueries({ queryKey: ["camera-health", camera.id] });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Resume camera failed.");
+    } finally {
+      setActionBusy(false);
+    }
+  }, [actionBusy, camera.id, qc]);
+
+  const handleDelete = useCallback(async () => {
+    if (actionBusy) return;
+    setActionBusy(true);
+    setActionError(null);
+    void qc.cancelQueries({ queryKey: ["camera-playback", camera.id] });
+    void qc.cancelQueries({ queryKey: ["camera-observations", camera.id] });
+    void qc.cancelQueries({ queryKey: ["camera-health", camera.id] });
+    try {
+      await deleteCamera(camera.id);
+      qc.removeQueries({ queryKey: ["camera-playback", camera.id] });
+      qc.removeQueries({ queryKey: ["camera-observations", camera.id] });
+      qc.removeQueries({ queryKey: ["camera-health", camera.id] });
+      qc.setQueryData<Camera[]>(["cameras"], (prev) =>
+        Array.isArray(prev) ? prev.filter((c) => c.id !== camera.id) : prev,
+      );
+      await qc.invalidateQueries({ queryKey: ["cameras"] });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Remove camera failed.");
+    } finally {
+      setActionBusy(false);
+    }
+  }, [actionBusy, camera.id, qc]);
 
   // Hook for fence drawing interactions
   const {
@@ -282,17 +389,17 @@ export const CameraTile = memo(function CameraTile({
   // state and already handles undo. A second handler double-removes (or acts on
   // a stale index depending on listener order).
 
-  // Stream observations polling: throttled to 250ms, paused when tab hidden or camera disabled.
+  // Stream observations polling: 120ms while active, paused when tab hidden or camera disabled/stopped.
   const { data: observations } = useQuery({
     queryKey: ["camera-observations", camera.id],
     queryFn: () => fetchCameraObservations(camera.id),
-    refetchInterval: pageVisible && !isDisabled ? 250 : false,
+    refetchInterval: pageVisible && !isDisabled && !stopped ? 120 : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
-    staleTime: 200,
+    staleTime: 80,
     notifyOnChangeProps: ["data"],
-    retry: 1,
-    enabled: pageVisible && !isDisabled,
+    retry: false,
+    enabled: pageVisible && !isDisabled && !stopped,
   });
 
   // Reset stream error state if camera changes
@@ -344,8 +451,28 @@ export const CameraTile = memo(function CameraTile({
   const faces = observations?.faces;
 
   const boxes: Box[] = useMemo(() => {
+    if (suppressOverlays) return [];
     const activeKeys = new Set<string>();
     const filtered = tracks ?? detections ?? [];
+
+    const plateByTrackId = new Map<string, string>();
+    if (observations?.plates) {
+      for (const p of observations.plates) {
+        if (p.track_id !== undefined && p.text) {
+          plateByTrackId.set(String(p.track_id), p.text);
+        }
+      }
+    }
+    const textPlateDetections: NonNullable<typeof observations>["plate_detections"] = [];
+    if (observations?.plate_detections) {
+      for (const p of observations.plate_detections) {
+        if (!p.text) continue;
+        textPlateDetections.push(p);
+        if (p.track_id !== undefined && !plateByTrackId.has(String(p.track_id))) {
+          plateByTrackId.set(String(p.track_id), p.text);
+        }
+      }
+    }
 
     const result = filtered.map((item, idx) => {
       const rawBbox = item.bbox_norm;
@@ -397,20 +524,11 @@ export const CameraTile = memo(function CameraTile({
         const trackIdStr = "track_id" in item && item.track_id !== undefined ? String(item.track_id) : undefined;
 
         let plateText = (trackItem as { plate?: string | null })?.plate || null;
-        if (!plateText && trackIdStr && observations?.plates) {
-          const matched = observations.plates.find(
-            (p) => p.track_id !== undefined && String(p.track_id) === trackIdStr && p.text
-          );
-          if (matched?.text) plateText = matched.text;
+        if (!plateText && trackIdStr) {
+          plateText = plateByTrackId.get(trackIdStr) ?? null;
         }
-        if (!plateText && trackIdStr && observations?.plate_detections) {
-          const matched = observations.plate_detections.find(
-            (p) => p.track_id !== undefined && String(p.track_id) === trackIdStr && p.text
-          );
-          if (matched?.text) plateText = matched.text;
-        }
-        if (!plateText && isVehicle && observations?.plate_detections) {
-          const matched = observations.plate_detections.find((p) => {
+        if (!plateText && isVehicle && textPlateDetections.length > 0) {
+          const matched = textPlateDetections.find((p) => {
             if (!p.text || !p.bbox_norm) return false;
             const [px1, py1, px2, py2] = p.bbox_norm;
             const pcx = (px1 + px2) / 2;
@@ -487,12 +605,12 @@ export const CameraTile = memo(function CameraTile({
         }
         return (b.confidence ?? 0) - (a.confidence ?? 0);
       });
-  }, [tracks, detections, observations?.plates, observations?.plate_detections]);
+  }, [suppressOverlays, tracks, detections, observations?.plates, observations?.plate_detections]);
 
   const minFaceConf = 0.50;
   const isMinimal = preset === "clean" || mode === "minimal";
   const faceBoxes: Box[] = useMemo(() => {
-    if (isMinimal) return [];
+    if (suppressOverlays || isMinimal) return [];
     const activeFaceKeys = new Set<string>();
     const result = (faces ?? [])
       .filter((face) => (face.confidence ?? 0) >= minFaceConf)
@@ -543,9 +661,10 @@ export const CameraTile = memo(function CameraTile({
       }
     }
     return result;
-  }, [faces, isMinimal]);
+  }, [suppressOverlays, faces, isMinimal]);
 
   const plateBoxes: Box[] = useMemo(() => {
+    if (suppressOverlays) return [];
     // Suppress bumper boxes if the parent vehicle already displays the plate,
     // or if the vehicle is already tracked and rendered in boxes
     const activeVehiclePlates = new Set<string>();
@@ -590,7 +709,7 @@ export const CameraTile = memo(function CameraTile({
     }
 
     return result;
-  }, [observations?.plate_detections, boxes]);
+  }, [suppressOverlays, observations?.plate_detections, boxes]);
 
   const allBoxes = useMemo(() => {
     return [...boxes, ...faceBoxes, ...plateBoxes];
@@ -749,7 +868,7 @@ export const CameraTile = memo(function CameraTile({
   const sourceReconnecting = camera.observed_state === "RECONNECTING" || camera.observed_state === "CONNECTING";
   const retryingStream = errorCount > 0 && !imgError;
   const streamUrl = base(`/api/v1/cameras/${camera.id}/stream?_t=${retryStamp ?? camera.stream_epoch}`);
-  const targetCount = allBoxes.filter((b) => !b.isPlate).length;
+  const targetCount = suppressOverlays ? 0 : allBoxes.filter((b) => !b.isPlate).length;
 
   return (
     <div
@@ -890,6 +1009,32 @@ export const CameraTile = memo(function CameraTile({
               <div className="mt-1 text-[#a1aeaa] text-xs font-mono break-all">
                 {camera.endpoint || "Configured endpoint"}
               </div>
+              <div className="mt-4 flex items-center justify-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleEnable();
+                  }}
+                  className="rounded-[var(--r-control)] bg-[#6ea8ff] hover:bg-[#88b8ff] disabled:opacity-50 px-3.5 py-1.5 text-xs font-semibold text-[#08111f] transition-colors cursor-pointer"
+                  aria-label="Resume camera"
+                >
+                  {actionBusy ? "Working..." : "Resume feed"}
+                </button>
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleDelete();
+                  }}
+                  className="transport-button transport-button-danger disabled:opacity-50 px-3.5 py-1.5"
+                  aria-label="Remove camera"
+                >
+                  Remove camera
+                </button>
+              </div>
             </div>
           ) : !imgError && !retryWaiting ? (
             <LiveStreamImage
@@ -914,17 +1059,32 @@ export const CameraTile = memo(function CameraTile({
               <div className="mt-3 text-xs text-[#fcd9a8] bg-[#2d2111] border border-[#7c511d] rounded-[var(--r-control)] p-2.5">
                 Ensure device is on the same network and stream is active.
               </div>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void handleReconnect();
-                }}
-                className="mt-3 rounded-[var(--r-control)] bg-[#6ea8ff] hover:bg-[#88b8ff] px-3.5 py-1.5 text-xs font-semibold text-[#08111f] transition-colors cursor-pointer"
-                aria-label="Reconnect camera"
-              >
-                Reconnect now
-              </button>
+              <div className="mt-3 flex items-center justify-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleReconnect();
+                  }}
+                  className="rounded-[var(--r-control)] bg-[#6ea8ff] hover:bg-[#88b8ff] disabled:opacity-50 px-3.5 py-1.5 text-xs font-semibold text-[#08111f] transition-colors cursor-pointer"
+                  aria-label="Reconnect camera"
+                >
+                  Reconnect now
+                </button>
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleDelete();
+                  }}
+                  className="transport-button transport-button-danger disabled:opacity-50 px-3.5 py-1.5"
+                  aria-label="Remove camera"
+                >
+                  Remove camera
+                </button>
+              </div>
             </div>
           )}
 
@@ -1049,21 +1209,23 @@ export const CameraTile = memo(function CameraTile({
           )}
 
           {/* HUD SVG Overlays */}
-          <OverlayCanvas
-            boxes={allBoxes}
-            mode={mode}
-            preset={preset}
-            showPeople={showPeople}
-            showFaces={showFaces}
-            showLabels={showLabels}
-            showConfidence={showConfidence}
-            selectedTrackId={activeSelectedBox?.trackId}
-            interactive={!fenceDrawing}
-            onSelectBox={handleSelectBox}
-          />
+          {!suppressOverlays && (
+            <OverlayCanvas
+              boxes={allBoxes}
+              mode={mode}
+              preset={preset}
+              showPeople={showPeople}
+              showFaces={showFaces}
+              showLabels={showLabels}
+              showConfidence={showConfidence}
+              selectedTrackId={activeSelectedBox?.trackId}
+              interactive={!fenceDrawing}
+              onSelectBox={handleSelectBox}
+            />
+          )}
 
           {/* Modular Target Inspector Card */}
-          {activeSelectedBox && (
+          {!suppressOverlays && activeSelectedBox && (
             <TargetInspector
               box={activeSelectedBox}
               thumbnail={targetThumb}
@@ -1076,9 +1238,12 @@ export const CameraTile = memo(function CameraTile({
       </div>
 
       {/* Video Bottom Status Strip */}
-      <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2 pointer-events-none z-20">
-        <TileHealth disabled={isDisabled} id={camera.id} pageVisible={pageVisible} />
-        <div className="flex items-center gap-1.5">
+      <div
+        data-testid={`tile-bottom-status-${camera.id}`}
+        className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2 pointer-events-none z-20"
+      >
+        <TileHealth disabled={isDisabled || stopped} id={camera.id} pageVisible={pageVisible} />
+        <div className="flex items-center gap-1.5 shrink-0">
           {isFootage && playback && (
             <span className="hud-badge text-[11px] text-[#edf1ef] font-mono">
               {playback.state.toUpperCase()}
@@ -1097,16 +1262,19 @@ export const CameraTile = memo(function CameraTile({
       </div>
 
       {/* Modular Playback Scrubber / Transport Controls */}
-      <PlaybackScrubber
-        isFootage={isFootage}
-        playback={playback}
-        transportBusy={transportBusy}
-        seekError={seekError}
-        onTransport={runTransport}
-        onSeek={handleSeek}
-        onReconnect={handleReconnect}
-        onDisable={handleDisable}
-      />
+      {!isDisabled && !stopped && (
+        <PlaybackScrubber
+          isFootage={isFootage}
+          playback={playback}
+          transportBusy={transportBusy}
+          actionBusy={actionBusy}
+          seekError={seekError}
+          onTransport={runTransport}
+          onSeek={handleSeek}
+          onReconnect={handleReconnect}
+          onDisable={handleDisable}
+        />
+      )}
     </div>
   );
 });

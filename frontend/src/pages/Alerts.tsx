@@ -25,8 +25,10 @@ import {
 import { EvidenceModal } from "../components/EvidenceModal";
 import { SettingsModal } from "../components/SettingsModal";
 import { PageHeader } from "../components/ui/PageHeader";
+import { handleTabListKeyDown } from "../lib/a11y";
 
 type AlertTab = "all" | "watchlist" | "intrusions" | "exits" | "anpr" | "system";
+const ALERT_TAB_ORDER: readonly AlertTab[] = ["all", "watchlist", "intrusions", "exits", "anpr", "system"];
 
 const NOISY_FOV_TYPES_LIST = ["target_entered", "target_exited", "target_lost"];
 const NOISY_FOV_TYPES = new Set(NOISY_FOV_TYPES_LIST);
@@ -474,7 +476,12 @@ export function Alerts() {
       )}
 
       {/* Categorized Tabs Bar */}
-      <div className="ui-tabs">
+      <div
+        role="tablist"
+        aria-label="Alert categories"
+        onKeyDown={(e) => handleTabListKeyDown(e, ALERT_TAB_ORDER, activeTab, setActiveTab)}
+        className="ui-tabs"
+      >
         {[
           { id: "all", label: "All Alerts", count: tabCounts.all, icon: BellIcon },
           { id: "watchlist", label: "Watchlist Matches", count: tabCounts.watchlist, icon: CrosshairIcon },
@@ -489,8 +496,12 @@ export function Alerts() {
             <button
               type="button"
               key={tab.id}
+              id={`alerts-tab-${tab.id}`}
+              role="tab"
+              aria-selected={isActive}
+              aria-controls="alerts-tabpanel"
+              tabIndex={isActive ? 0 : -1}
               onClick={() => setActiveTab(tab.id as AlertTab)}
-              aria-pressed={isActive}
               className={`ui-tab ${isActive ? "active" : ""}`}
             >
               <Icon className="w-3.5 h-3.5" />
@@ -512,10 +523,11 @@ export function Alerts() {
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="ui-panel p-3 flex flex-col md:flex-row md:items-center gap-2.5">
+      <search aria-label="Filter and search alerts" className="ui-panel p-3 flex flex-col md:flex-row md:items-center gap-2.5">
         <div className="flex-1 min-w-[200px]">
           <input
-            type="text"
+            type="search"
+            aria-label="Search alerts by suspect, track ID, camera, or rule"
             placeholder="Search alerts by suspect, track ID, camera, or rule..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
@@ -561,10 +573,15 @@ export function Alerts() {
             <span>Show Acknowledged</span>
           </label>
         </div>
-      </div>
+      </search>
 
       {/* Events or ANPR Sightings List */}
-      <div className="space-y-2.5">
+      <div
+        role="tabpanel"
+        id="alerts-tabpanel"
+        aria-labelledby={`alerts-tab-${activeTab}`}
+        className="space-y-2.5"
+      >
         {activeTab === "anpr" ? (
           anprLoading ? (
             <div className="ui-panel py-16 text-center text-xs text-[var(--ink-muted)] font-medium">
@@ -572,7 +589,7 @@ export function Alerts() {
             </div>
           ) : anprError ? (
             <div className="ui-panel border-[var(--warn-border)] bg-[var(--warn-soft)] p-10 text-center">
-              <h3 className="text-sm font-semibold text-[var(--ink-strong)]">ANPR sightings are unavailable</h3>
+              <h2 className="text-sm font-semibold text-[var(--ink-strong)]">ANPR sightings are unavailable</h2>
               <button type="button" onClick={() => void refetchAnpr()} className="ui-btn ui-btn-sm mt-4">
                 Try again
               </button>
@@ -582,7 +599,7 @@ export function Alerts() {
               <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-[var(--r-control)] border border-[var(--line)] bg-[var(--bg-elevated)] text-[var(--ink-muted)]">
                 <VideoIcon className="w-5 h-5" />
               </div>
-              <h3 className="text-sm font-bold text-[var(--ink-strong)]">No ANPR plate sightings logged yet</h3>
+              <h2 className="text-sm font-bold text-[var(--ink-strong)]">No ANPR plate sightings logged yet</h2>
               <p className="text-xs text-[var(--ink-muted)] max-w-sm mx-auto">
                 {searchQuery
                   ? `No captured number plates match "${searchQuery}".`
@@ -636,7 +653,7 @@ export function Alerts() {
           </div>
         ) : isError ? (
           <div className="ui-panel border-[var(--warn-border)] bg-[var(--warn-soft)] p-10 text-center">
-            <h3 className="text-sm font-semibold text-[var(--ink-strong)]">Alerts are unavailable</h3>
+            <h2 className="text-sm font-semibold text-[var(--ink-strong)]">Alerts are unavailable</h2>
             <p className="mx-auto mt-2 max-w-sm text-xs text-[var(--ink)]">
               The activity feed could not be loaded. Your filters are still here.
             </p>
@@ -653,9 +670,9 @@ export function Alerts() {
             <div className="inline-flex h-10 w-10 items-center justify-center rounded-[var(--r-control)] bg-[var(--ok-soft)] text-[var(--ok)] mb-1 border border-[var(--ok-border)]">
               <ShieldCheckIcon className="w-5 h-5" />
             </div>
-            <h3 className="text-sm font-semibold text-[var(--ink-strong)]">
+            <h2 className="text-sm font-semibold text-[var(--ink-strong)]">
               No Matching Events
-            </h3>
+            </h2>
             <p className="text-xs text-[var(--ink-muted)] max-w-sm mx-auto">
               {activeTab === "all"
                 ? "No events match the current view."

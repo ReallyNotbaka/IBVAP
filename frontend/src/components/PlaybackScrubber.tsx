@@ -5,6 +5,7 @@ export interface PlaybackScrubberProps {
   isFootage: boolean;
   playback?: PlaybackState | undefined;
   transportBusy: boolean;
+  actionBusy?: boolean | undefined;
   seekError?: string | null | undefined;
   onTransport: (action: "pause" | "resume" | "restart" | "stop") => Promise<void>;
   onSeek?: ((positionSeconds: number) => Promise<void>) | undefined;
@@ -18,6 +19,7 @@ export const PlaybackScrubber = memo(function PlaybackScrubber({
   isFootage,
   playback,
   transportBusy,
+  actionBusy = false,
   seekError,
   onTransport,
   onSeek,
@@ -133,7 +135,7 @@ export const PlaybackScrubber = memo(function PlaybackScrubber({
 
   return (
     <div
-      className="absolute bottom-11 left-3 right-3 z-30 flex flex-col gap-1.5 rounded-[var(--r-control)] border border-white/20 bg-[#090c0e]/92 px-3 py-2 text-[#f1f4f3] opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+      className="absolute bottom-12 left-3 right-3 z-30 flex flex-col gap-1.5 rounded-[var(--r-control)] border border-white/20 bg-[#090c0e]/92 px-3 py-2 text-[#f1f4f3] opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
       onClick={(e) => e.stopPropagation()}
     >
       {isFootage && duration > 0 && (
@@ -204,6 +206,7 @@ export const PlaybackScrubber = memo(function PlaybackScrubber({
             <button
               type="button"
               onClick={() => void onReconnect?.()}
+              disabled={actionBusy}
               className="transport-button"
               aria-label="Reconnect camera"
             >
@@ -212,6 +215,7 @@ export const PlaybackScrubber = memo(function PlaybackScrubber({
             <button
               type="button"
               onClick={() => void onDisable?.()}
+              disabled={actionBusy}
               className="transport-button transport-button-danger"
               aria-label="Stop camera"
             >

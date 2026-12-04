@@ -39,9 +39,9 @@ export function AlertRail({ limit = 10 }: { limit?: number }) {
               events.length > 0 ? "bg-[var(--signal)]" : "bg-[var(--ok)]"
             }`}
           />
-          <h3 className="text-xs font-bold tracking-tight text-[var(--ink-strong)] truncate">
+          <h2 className="text-xs font-bold tracking-tight text-[var(--ink-strong)] truncate">
             Security Alerts
-          </h3>
+          </h2>
           <span className="ui-badge shrink-0">{events.length}</span>
         </div>
 

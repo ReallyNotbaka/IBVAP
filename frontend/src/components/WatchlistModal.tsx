@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useId, useState, useEffect, useRef } from "react";
 import {
   useWatchlist,
   enrollSuspect,
@@ -19,6 +19,9 @@ import {
   LicensePlateIcon,
 } from "./Icons";
 import { ModalShell } from "./ui/ModalShell";
+import { handleTabListKeyDown } from "../lib/a11y";
+
+const WATCHLIST_TABS = ["list", "enroll"] as const;
 
 interface WatchlistModalProps {
   isOpen: boolean;
@@ -49,6 +52,20 @@ function revokeObjectUrls(urls: string[]) {
 
 export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModalProps) {
   const qc = useQueryClient();
+  const tabListId = useId();
+  const tabEnrollId = useId();
+  const panelListId = useId();
+  const panelEnrollId = useId();
+  const faceNameId = useId();
+  const faceThreatId = useId();
+  const faceNotesId = useId();
+  const facePhotosId = useId();
+  const plateNumberId = useId();
+  const plateThreatId = useId();
+  const plateAliasId = useId();
+  const plateDescId = useId();
+  const plateNotesId = useId();
+
   const { data: suspects = [], isLoading } = useWatchlist();
   const [activeTab, setActiveTab] = useState<"list" | "enroll">("list");
   const [listFilter, setListFilter] = useState<"all" | "face" | "plate">("all");
@@ -362,9 +379,24 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
       iconTone="signal"
       maxWidth="44rem"
       tabs={
-        <div className="ui-tabs border-b-0">
+        <div
+          role="tablist"
+          aria-label="Watchlist views"
+          onKeyDown={(e) =>
+            handleTabListKeyDown(e, WATCHLIST_TABS, activeTab, (next) => {
+              setErrorMessage("");
+              setActiveTab(next);
+            })
+          }
+          className="ui-tabs border-b-0"
+        >
           <button
             type="button"
+            role="tab"
+            id={tabListId}
+            aria-selected={activeTab === "list"}
+            aria-controls={panelListId}
+            tabIndex={activeTab === "list" ? 0 : -1}
             onClick={() => {
               setErrorMessage("");
               setActiveTab("list");
@@ -375,6 +407,11 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
           </button>
           <button
             type="button"
+            role="tab"
+            id={tabEnrollId}
+            aria-selected={activeTab === "enroll"}
+            aria-controls={panelEnrollId}
+            tabIndex={activeTab === "enroll" ? 0 : -1}
             onClick={() => {
               setErrorMessage("");
               setActiveTab("enroll");
@@ -388,7 +425,7 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
     >
       <div className="space-y-4">
         {activeTab === "list" ? (
-          <div className="space-y-3">
+          <div role="tabpanel" id={panelListId} aria-labelledby={tabListId} className="space-y-3">
             {errorMessage && (
               <div
                 role="alert"
@@ -555,24 +592,25 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
             )}
           </div>
         ) : (
-          <form onSubmit={handleEnroll} className="space-y-4">
+          <form role="tabpanel" id={panelEnrollId} aria-labelledby={tabEnrollId} onSubmit={handleEnroll} className="space-y-4">
             {errorMessage && (
-              <div className="flex items-center gap-2 rounded-[var(--r-control)] border border-[var(--signal-border)] bg-[var(--signal-soft)] p-3 text-xs text-[var(--signal)]">
+              <div role="alert" className="flex items-center gap-2 rounded-[var(--r-control)] border border-[var(--signal-border)] bg-[var(--signal-soft)] p-3 text-xs text-[var(--signal)]">
                 <AlertTriangleIcon className="w-4 h-4 shrink-0" />
                 <span>{errorMessage}</span>
               </div>
             )}
             {successMessage && (
-              <div className="flex items-center gap-2 rounded-[var(--r-control)] border border-[var(--ok-border)] bg-[var(--ok-soft)] p-3 text-xs text-[var(--ok)]">
+              <div role="status" className="flex items-center gap-2 rounded-[var(--r-control)] border border-[var(--ok-border)] bg-[var(--ok-soft)] p-3 text-xs text-[var(--ok)]">
                 <CheckCircleIcon className="w-4 h-4 shrink-0" />
                 <span>{successMessage}</span>
               </div>
             )}
 
             {/* Target Type Selector Segment */}
-            <div className="ui-segment w-full">
+            <div role="group" aria-label="Target enrollment type" className="ui-segment w-full">
               <button
                 type="button"
+                aria-pressed={targetType === "face"}
                 onClick={() => setTargetType("face")}
                 className={`ui-segment-btn flex-1 py-2 ${targetType === "face" ? "active" : ""}`}
               >
@@ -581,6 +619,7 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
               </button>
               <button
                 type="button"
+                aria-pressed={targetType === "plate"}
                 onClick={() => setTargetType("plate")}
                 className={`ui-segment-btn flex-1 py-2 ${targetType === "plate" ? "active" : ""}`}
               >
@@ -593,10 +632,11 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
               <>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
+                    <label htmlFor={faceNameId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
                       Subject / Profile Name *
                     </label>
                     <input
+                      id={faceNameId}
                       type="text"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
@@ -607,10 +647,11 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
+                    <label htmlFor={faceThreatId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
                       Priority Level
                     </label>
                     <select
+                      id={faceThreatId}
                       value={threatLevel}
                       onChange={(e) => setThreatLevel(e.target.value as ThreatLevel)}
                       className="ui-select w-full cursor-pointer"
@@ -624,10 +665,11 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
+                  <label htmlFor={faceNotesId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
                     Operational & Subject Notes
                   </label>
                   <input
+                    id={faceNotesId}
                     type="text"
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
@@ -638,11 +680,12 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
 
                 {/* Multi-Photo Dropzone */}
                 <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
+                  <label htmlFor={facePhotosId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
                     Facial Reference Photos (1 to 5 images) *
                   </label>
-                  <div className="relative rounded-[var(--r-panel)] border-2 border-dashed border-[var(--line-strong)] bg-[var(--bg-recessed)] p-4 text-center hover:border-[var(--accent)] transition-colors">
+                  <div className="ui-dropzone relative rounded-[var(--r-panel)] border-2 border-dashed border-[var(--line-strong)] bg-[var(--bg-recessed)] p-4 text-center hover:border-[var(--accent)] transition-colors">
                     <input
+                      id={facePhotosId}
                       type="file"
                       multiple
                       accept="image/*"
@@ -650,7 +693,7 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
                       className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
                       disabled={photos.length >= 5}
                     />
-                    <div className="space-y-1">
+                    <div className="space-y-1 pointer-events-none">
                       <CameraIcon className="w-7 h-7 text-[var(--ink-muted)] mx-auto" />
                       <div className="text-xs font-semibold text-[var(--ink-strong)]">
                         Drag & drop multiple photos or click to browse
@@ -668,12 +711,12 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
                           key={i}
                           className="relative group rounded-[var(--r-control)] overflow-hidden border border-[var(--line)] bg-[var(--bg-well)]"
                         >
-                          <img src={src} alt="preview" className="h-20 w-full object-cover" />
+                          <img src={src} alt={`Selected facial reference ${i + 1}`} className="h-20 w-full object-cover" />
                           <button
                             type="button"
                             onClick={() => handleRemovePhoto(i)}
-                            aria-label="Remove photo"
-                            className="absolute top-1 right-1 h-5 w-5 rounded-full bg-[var(--signal)] text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                            aria-label={`Remove photo ${i + 1}`}
+                            className="absolute top-1 right-1 h-5 w-5 rounded-full bg-[var(--signal)] text-white flex items-center justify-center opacity-90 sm:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
                           >
                             <CloseIcon className="w-3 h-3 text-white" />
                           </button>
@@ -690,15 +733,19 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
               <>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
+                    <label htmlFor={plateNumberId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
                       License Plate Number *
                     </label>
                     <div className="relative">
                       <input
+                        id={plateNumberId}
                         type="text"
                         value={plateNumber}
                         onChange={(e) => setPlateNumber(e.target.value.toUpperCase())}
                         placeholder="e.g. DL01AB1234 / KA05MH9988"
+                        autoCorrect="off"
+                        autoCapitalize="characters"
+                        spellCheck={false}
                         className="ui-input pr-8 font-mono font-bold tracking-wider uppercase"
                         required
                       />
@@ -712,10 +759,11 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
+                    <label htmlFor={plateThreatId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
                       Priority Threat Level
                     </label>
                     <select
+                      id={plateThreatId}
                       value={threatLevel}
                       onChange={(e) => setThreatLevel(e.target.value as ThreatLevel)}
                       className="ui-select w-full cursor-pointer"
@@ -730,10 +778,11 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
+                    <label htmlFor={plateAliasId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
                       Target / Owner / Alias (Optional)
                     </label>
                     <input
+                      id={plateAliasId}
                       type="text"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
@@ -743,10 +792,11 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
+                    <label htmlFor={plateDescId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
                       Vehicle Description (Make / Model / Color)
                     </label>
                     <input
+                      id={plateDescId}
                       type="text"
                       value={vehicleDescription}
                       onChange={(e) => setVehicleDescription(e.target.value)}
@@ -757,10 +807,11 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
+                  <label htmlFor={plateNotesId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
                     Incident / BOLOS / Case Notes
                   </label>
                   <input
+                    id={plateNotesId}
                     type="text"
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}

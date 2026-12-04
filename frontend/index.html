@@ -4,14 +4,21 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='2' y='2' width='20' height='20' rx='4' fill='%230e1214' stroke='%231450b8' stroke-width='1.5'/%3E%3Cpath d='M6 9V6h3M15 6h3v3M6 15v3h3M15 18h3v-3' fill='none' stroke='%23f1f4f3' stroke-width='1.75' stroke-linecap='square'/%3E%3Ccircle cx='12' cy='12' r='2.4' fill='%231450b8'/%3E%3C/svg%3E" />
     <title>IBVAP — Intelligent Border Video Analytics Platform</title>
     <meta name="description" content="Multi-camera perimeter surveillance, spatial tripwires, planar radar, and edge video analytics console." />
     <script>
       (function () {
         try {
           var saved = localStorage.getItem("ibvap-theme");
+          var pref = saved === "light" || saved === "dark" ? saved : "system";
+          var meta = document.querySelector('meta[name="color-scheme"]');
+          if (meta) {
+            meta.setAttribute("content", pref === "system" ? "light dark" : pref);
+          }
           var prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-          var isDark = saved ? saved === "dark" : prefersDark;
+          var isDark = pref === "dark" || (pref === "system" && prefersDark);
+          document.documentElement.dataset.themePreference = pref;
           if (isDark) {
             document.documentElement.classList.add("dark");
             document.documentElement.dataset.theme = "dark";

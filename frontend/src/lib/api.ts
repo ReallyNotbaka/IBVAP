@@ -88,7 +88,7 @@ export type TestResult = {
   reason_code?: string;
   safe_message: string;
   stages: TestStage[];
-  probe?: { width: number; height: number; fps: number | null; codec: string; preview_b64?: string | null };
+  probe?: { width: number; height: number; fps: number | null; codec: string; preview_b64?: string | null; resolved_path?: string };
 };
 
 export type ThreatLevel = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
@@ -528,6 +528,16 @@ export async function enableCamera(id: string): Promise<Camera> {
   return (await r.json()) as Camera;
 }
 
+export async function deleteCamera(id: string): Promise<void> {
+  const r = await fetch(base(`/api/v1/cameras/${id}`), {
+    method: "DELETE",
+    headers: authHeaders(),
+  });
+  if (!r.ok && r.status !== 404) {
+    throw new Error(await readErrorDetail(r, `delete camera ${r.status}`));
+  }
+}
+
 export async function fetchPlayback(id: string): Promise<PlaybackState> {
   const r = await fetch(base(`/api/v1/cameras/${id}/playback`));
   if (!r.ok) throw new Error(await readErrorDetail(r, `playback ${r.status}`));
@@ -960,6 +970,10 @@ export function useTargetDossiers(enabled = true) {
   });
 }
 
+export const DEFAULT_ALLOWED_STREAM_PORTS = [
+  80, 443, 554, 1935, 4747, 5544, 7070, 7447, 8000, 8008, 8080, 8081, 8082, 8554, 8888, 9997,
+];
+
 export type SystemSettings = {
   c2_webhook_url: string | null;
   c2_webhook_enabled: boolean;
@@ -967,12 +981,25 @@ export type SystemSettings = {
   detection_confidence_threshold: number;
   loiter_cooldown_seconds: number;
   evidence_retention_days: number;
+  allowed_stream_ports?: number[];
+  default_allowed_stream_ports?: number[];
 };
 
 export async function fetchSystemSettings(): Promise<SystemSettings> {
   const r = await fetch(base("/api/v1/system/settings"));
   if (!r.ok) throw new Error(`settings ${r.status}`);
   return await r.json();
+}
+
+export function useSystemSettings(enabled = true) {
+  return useQuery({
+    queryKey: ["system-settings"],
+    queryFn: fetchSystemSettings,
+    staleTime: 10000,
+    refetchOnWindowFocus: false,
+    retry: 1,
+    enabled,
+  });
 }
 
 export async function updateSystemSettings(

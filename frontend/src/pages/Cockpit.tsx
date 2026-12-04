@@ -293,6 +293,7 @@ export const Cockpit = memo(function Cockpit({
     <div className="w-full flex-1 flex flex-col">
       {/* Camera stage with a dedicated perimeter activity rail */}
       <div className="gg-split-workspace">
+        <h1 className="visually-hidden">Live Surveillance Cockpit</h1>
         {/* Left Column: Primary Video Stage + Under-Video Control Row */}
         <div className="gg-main-stage">
           <div

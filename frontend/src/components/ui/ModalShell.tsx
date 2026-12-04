@@ -99,6 +99,7 @@ export function ModalShell({
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
+      {...({ closedby: "any" } as Record<string, string>)}
       className="ui-dialog modal-content-animate"
       style={{ ["--dialog-max-w" as string]: maxWidth }}
       onPointerDown={(e) => {
@@ -130,12 +131,12 @@ export function ModalShell({
           )}
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <h2
+              <h1
                 id={titleId}
                 className="text-base sm:text-lg font-bold tracking-tight text-[var(--ink-strong)] leading-snug"
               >
                 {title}
-              </h2>
+              </h1>
               {badge}
             </div>
             {subtitle && (

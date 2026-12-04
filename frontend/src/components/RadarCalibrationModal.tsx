@@ -1,4 +1,4 @@
-import { memo, useState, useCallback, useEffect, useRef } from "react";
+import { memo, useState, useCallback, useEffect, useId, useRef } from "react";
 import {
   useCameras,
   calibrateRadar,
@@ -28,6 +28,12 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
   onClose,
   initialCameraId,
 }: RadarCalibrationModalProps) {
+  const camSelectId = useId();
+  const presetGroupLabelId = useId();
+  const customWidthId = useId();
+  const customDepthId = useId();
+  const customNearId = useId();
+  const azimuthRangeId = useId();
   const { data: cameras = [] } = useCameras(isOpen);
   const [selectedCameraId, setSelectedCameraId] = useState<string>(
     initialCameraId || (cameras[0]?.id ?? "")
@@ -377,10 +383,11 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
           <div className="lg:col-span-4 flex flex-col justify-between gap-4">
             <div className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
+                <label htmlFor={camSelectId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
                   Select Camera Feed
                 </label>
                 <select
+                  id={camSelectId}
                   value={selectedCameraId}
                   onChange={(e) => setSelectedCameraId(e.target.value)}
                   className="ui-select w-full font-mono cursor-pointer"
@@ -394,14 +401,15 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[var(--ink-strong)] mb-1.5">
+                <span id={presetGroupLabelId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1.5">
                   Ground Plane Geometry Preset
-                </label>
-                <div className="space-y-1.5">
+                </span>
+                <div role="group" aria-labelledby={presetGroupLabelId} className="space-y-1.5">
                   {PRESETS.map((pr) => (
                     <button
                       key={pr.id}
                       type="button"
+                      aria-pressed={presetId === pr.id}
                       onClick={() => setPresetId(pr.id)}
                       className={`w-full text-left px-3 py-2 rounded-[var(--r-control)] text-xs font-mono border transition-colors cursor-pointer ${
                         presetId === pr.id
@@ -417,6 +425,7 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
                   ))}
                   <button
                     type="button"
+                    aria-pressed={presetId === "custom"}
                     onClick={() => setPresetId("custom")}
                     className={`w-full text-left px-3 py-2 rounded-[var(--r-control)] text-xs font-mono border transition-colors cursor-pointer ${
                       presetId === "custom"
@@ -433,8 +442,11 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
               {presetId === "custom" && (
                 <div className="ui-well grid grid-cols-3 gap-2 p-3">
                   <div>
-                    <label className="text-[11px] font-mono text-[var(--ink-muted)] block mb-1">Width (m)</label>
+                    <label htmlFor={customWidthId} className="text-[11px] font-mono text-[var(--ink-muted)] block mb-1">
+                      Width (m)
+                    </label>
                     <input
+                      id={customWidthId}
                       type="number"
                       step="0.5"
                       min="1"
@@ -444,8 +456,11 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
                     />
                   </div>
                   <div>
-                    <label className="text-[11px] font-mono text-[var(--ink-muted)] block mb-1">Depth (m)</label>
+                    <label htmlFor={customDepthId} className="text-[11px] font-mono text-[var(--ink-muted)] block mb-1">
+                      Depth (m)
+                    </label>
                     <input
+                      id={customDepthId}
                       type="number"
                       step="1"
                       min="1"
@@ -455,8 +470,11 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
                     />
                   </div>
                   <div>
-                    <label className="text-[11px] font-mono text-[var(--ink-muted)] block mb-1">Near (m)</label>
+                    <label htmlFor={customNearId} className="text-[11px] font-mono text-[var(--ink-muted)] block mb-1">
+                      Near (m)
+                    </label>
                     <input
+                      id={customNearId}
                       type="number"
                       step="1"
                       min="0"
@@ -470,10 +488,11 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
 
               <div>
                 <div className="flex items-center justify-between text-xs font-semibold text-[var(--ink-strong)] mb-1">
-                  <span>Camera Optical Heading (Azimuth)</span>
+                  <label htmlFor={azimuthRangeId}>Camera Optical Heading (Azimuth)</label>
                   <span className="font-mono text-[var(--accent)]">{azimuthDeg}°</span>
                 </div>
                 <input
+                  id={azimuthRangeId}
                   type="range"
                   min="0"
                   max="359"

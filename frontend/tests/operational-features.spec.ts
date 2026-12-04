@@ -75,11 +75,11 @@ test.describe('Operational Features & Capabilities Test Suite', () => {
     await expect(page.getByRole('heading', { name: /Operational Alerts Console/i })).toBeVisible();
 
     // 2. Verify all 5 categorized tabs exist
-    const tabAll = page.getByRole('button', { name: /^All/i });
-    const tabWatchlist = page.getByRole('button', { name: /Watchlist Matches/i });
-    const tabIntrusions = page.getByRole('button', { name: /Intrusions/i });
-    const tabExits = page.getByRole('button', { name: /Exits/i });
-    const tabSystem = page.getByRole('button', { name: /System/i });
+    const tabAll = page.getByRole('tab', { name: /^All/i });
+    const tabWatchlist = page.getByRole('tab', { name: /Watchlist Matches/i });
+    const tabIntrusions = page.getByRole('tab', { name: /Intrusions/i });
+    const tabExits = page.getByRole('tab', { name: /Exits/i });
+    const tabSystem = page.getByRole('tab', { name: /System/i });
 
     await expect(tabAll).toBeVisible();
     await expect(tabWatchlist).toBeVisible();
@@ -286,11 +286,11 @@ test.describe('Operational Features & Capabilities Test Suite', () => {
     expect(deleteCalled).toBe(true);
 
     // 4. Switch to Air-Gapped / USB Import tab
-    const usbTab = page.getByRole('button', { name: /Air-Gapped \/ USB Weight Import/i });
+    const usbTab = page.getByRole('tab', { name: /Air-Gapped \/ USB Weight Import/i });
     await usbTab.click();
 
     // Verify USB Drag & Drop zone is visible
     await expect(page.getByText(/Click to select or drag & drop USB \.onnx weights here/i)).toBeVisible();
-    await expect(page.getByText(/Supported architectures: YOLO26s, YOLO26m, YOLO26l, YOLO26x/i)).toBeVisible();
+    await expect(page.getByText(/Supported architectures: .*YOLO26s, YOLO26m, YOLO26l, YOLO26x/i)).toBeVisible();
   });
 });

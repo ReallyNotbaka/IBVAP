@@ -138,9 +138,9 @@ export const TargetDossierModal = memo(function TargetDossierModal({
               </div>
 
               <div>
-                <h3 className="text-xs font-mono font-bold text-[var(--ink-muted)] uppercase tracking-wider mb-3">
+                <h2 className="text-xs font-mono font-bold text-[var(--ink-muted)] uppercase tracking-wider mb-3">
                   Chronological Sighting & Handover Timeline
-                </h3>
+                </h2>
 
                 <div className="relative pl-6 space-y-3.5 before:absolute before:left-2 before:top-2 before:bottom-2 before:w-0.5 before:bg-[var(--line-strong)]">
                   {activeDossier.sightings.map((s, idx) => {

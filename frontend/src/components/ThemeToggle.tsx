@@ -1,5 +1,12 @@
 import { useState, useEffect } from "react";
 import { flushSync } from "react-dom";
+import {
+  getThemePreference,
+  resolveIsDark,
+  setThemePreference,
+  subscribeThemeChange,
+  syncColorSchemeDom,
+} from "../lib/theme";
 
 interface ThemeToggleProps {
   idPrefix?: string;
@@ -7,50 +14,19 @@ interface ThemeToggleProps {
 }
 
 export function ThemeToggle({ idPrefix = "header", className = "" }: ThemeToggleProps) {
-  const [isDark, setIsDark] = useState(() => {
-    if (typeof window === "undefined") return false;
-    const saved = localStorage.getItem("ibvap-theme");
-    if (saved) return saved === "dark";
-    return window.matchMedia("(prefers-color-scheme: dark)").matches;
-  });
+  const [isDark, setIsDark] = useState(() => resolveIsDark(getThemePreference()));
 
   useEffect(() => {
-    const root = document.documentElement;
-    if (isDark) {
-      root.classList.add("dark");
-      root.dataset.theme = "dark";
-    } else {
-      root.classList.remove("dark");
-      root.dataset.theme = "light";
-    }
-  }, [isDark]);
-
-  useEffect(() => {
-    const handleStorage = (e: StorageEvent) => {
-      if (e.key === "ibvap-theme") {
-        setIsDark(e.newValue === "dark");
-      }
-    };
-    window.addEventListener("storage", handleStorage);
-    return () => window.removeEventListener("storage", handleStorage);
+    syncColorSchemeDom(getThemePreference());
+    return subscribeThemeChange((_pref, nextDark) => {
+      setIsDark(nextDark);
+    });
   }, []);
 
   const toggleTheme = () => {
-    const next = !isDark;
-    flushSync(() => setIsDark(next));
-    const root = document.documentElement;
-    if (next) {
-      root.classList.add("dark");
-      root.dataset.theme = "dark";
-    } else {
-      root.classList.remove("dark");
-      root.dataset.theme = "light";
-    }
-    try {
-      localStorage.setItem("ibvap-theme", next ? "dark" : "light");
-    } catch {
-      // Ignore storage failures in private browsing
-    }
+    const nextDark = !isDark;
+    flushSync(() => setIsDark(nextDark));
+    setThemePreference(nextDark ? "dark" : "light");
   };
 
   const maskId = `theme-moon-mask-${idPrefix}`;

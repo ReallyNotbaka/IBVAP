@@ -141,12 +141,12 @@ export function UseFootage() {
           Upload a recorded clip or point the pipeline to a local video path for timeline scrubbing and rule playback.
         </p>
 
-        <label className={`mt-5 block rounded-[var(--r-control)] border border-dashed border-[var(--line-control)] bg-[var(--bg-recessed)] p-4 text-xs text-[var(--ink)] transition-colors ${isBusy ? "opacity-60 cursor-not-allowed" : "cursor-pointer hover:border-[var(--accent)]"}`}>
+        <label className={`ui-dropzone relative mt-5 block rounded-[var(--r-control)] border border-dashed border-[var(--line-control)] bg-[var(--bg-recessed)] p-4 text-xs text-[var(--ink)] transition-colors ${isBusy ? "opacity-60 cursor-not-allowed" : "cursor-pointer hover:border-[var(--accent)]"}`}>
           <input
             type="file"
             accept=".mp4,.mov,.avi,.mkv,.webm,video/*"
             disabled={isBusy}
-            className="hidden"
+            className="visually-hidden"
             onChange={(event) => {
               const nextFile = event.target.files?.[0];
               if (!nextFile) return;

@@ -293,8 +293,8 @@ test.describe('Visual Inspection & Bespoke Polish Suite', () => {
     await watchlistBtn.click();
     const watchlistModal = page.getByRole('heading', { name: /Biometric Watchlist/i });
     await expect(watchlistModal).toBeVisible();
-    await expect(page.getByRole('button', { name: /Targets Enrolled/i })).toBeVisible();
-    await expect(page.getByRole('button', { name: /Enroll New Target/i })).toBeVisible();
+    await expect(page.getByRole('tab', { name: /Targets Enrolled/i })).toBeVisible();
+    await expect(page.getByRole('tab', { name: /Enroll New Target/i })).toBeVisible();
     await page.waitForTimeout(350);
     await page.screenshot({
       path: path.resolve('ui-inspection-output/watchlist_modal_light.png'),
@@ -310,7 +310,7 @@ test.describe('Visual Inspection & Bespoke Polish Suite', () => {
     await modelBtn.click();
     const modelModal = page.getByRole('heading', { name: /Dynamic YOLO26 Neural Model Switcher/i });
     await expect(modelModal).toBeVisible();
-    await expect(page.getByRole('button', { name: /Available Models/i })).toBeVisible();
+    await expect(page.getByRole('tab', { name: /Available Models/i })).toBeVisible();
     await page.waitForTimeout(350);
     await page.screenshot({
       path: path.resolve('ui-inspection-output/model_modal_light.png'),
@@ -409,6 +409,34 @@ test.describe('Visual Inspection & Bespoke Polish Suite', () => {
     await page.route('**/api/v1/events*', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }));
     await page.route('**/api/v1/watchlist', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }));
     await page.route('**/api/v1/health', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok' }) }));
+    await page.route('**/api/v1/system/settings', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          c2_webhook_url: null,
+          c2_webhook_enabled: false,
+          c2_min_severity: 'HIGH',
+          detection_confidence_threshold: 0.45,
+          loiter_cooldown_seconds: 10,
+          evidence_retention_days: 90,
+          allowed_stream_ports: [80, 443, 554, 4747, 8000, 8080, 8554],
+          default_allowed_stream_ports: [80, 443, 554, 4747, 8000, 8080, 8554],
+        }),
+      })
+    );
+    await page.route('**/api/v1/cameras/test', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          result: 'blocked',
+          reason_code: 'blocked_port',
+          safe_message: 'Port 4444 is not in allowlist',
+          stages: [{ name: 'Validating address', status: 'failed' }],
+        }),
+      })
+    );
 
     await page.goto('/');
 
@@ -448,12 +476,18 @@ test.describe('Visual Inspection & Bespoke Polish Suite', () => {
       fullPage: true,
     });
 
-    // 2. Connect Modal in Light & Dark Mode
+    // 2. Connect Modal in Light & Dark Mode (+ interactive port allowlist + Step 3 + Mobile + Settings)
     await page.goto('/connect/phone');
     await expect(page.getByRole('heading', { name: /Connect Camera Source/i })).toBeVisible();
     await page.waitForTimeout(350);
     await page.screenshot({
       path: path.resolve('ui-inspection-output/connect_modal_light.png'),
+    });
+    await page.getByTestId('stream-url').fill('https://192.0.0.8:4444');
+    await page.getByTestId('toggle-ports').click();
+    await page.waitForTimeout(250);
+    await page.screenshot({
+      path: path.resolve('ui-inspection-output/connect_ports_light.png'),
     });
     const connectContainer = page.locator('.modal-content-animate');
     await connectContainer.getByRole('button', { name: /close|✕/i }).first().click();
@@ -468,8 +502,46 @@ test.describe('Visual Inspection & Bespoke Polish Suite', () => {
     await page.screenshot({
       path: path.resolve('ui-inspection-output/connect_modal_dark.png'),
     });
+
+    await page.getByTestId('stream-url').fill('https://192.0.0.8:4444');
+    await page.getByTestId('toggle-ports').click();
+    await page.waitForTimeout(250);
+    await page.screenshot({
+      path: path.resolve('ui-inspection-output/connect_ports_dark.png'),
+    });
+
+    // Step 3 blocked_port recovery view
+    await page.getByTestId('test-connection').click();
+    await expect(page.getByTestId('allow-and-retry-btn')).toBeVisible();
+    await page.waitForTimeout(250);
+    await page.screenshot({
+      path: path.resolve('ui-inspection-output/connect_step3_blocked_dark.png'),
+    });
+
+    // Mobile viewport check on Connect modal
+    await page.getByRole('button', { name: /Edit connection/i }).click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(250);
+    const connectOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 1
+    );
+    expect(connectOverflow).toBe(false);
+    await page.screenshot({
+      path: path.resolve('ui-inspection-output/connect_mobile_dark.png'),
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.locator('.modal-content-animate').getByRole('button', { name: /close|✕/i }).first().click();
     await expect(page.locator('.modal-content-animate')).not.toBeVisible();
+
+    // Settings Modal -> Detection Parameters port allowlist view
+    await page.getByTestId('topbar-settings-btn').click();
+    await page.getByRole('tab', { name: /Detection Parameters/i }).click();
+    await page.waitForTimeout(250);
+    await page.screenshot({
+      path: path.resolve('ui-inspection-output/settings_ports_dark.png'),
+    });
+    await page.getByRole('button', { name: /Close/i }).first().click();
+    await page.waitForTimeout(250);
 
     // Switch back to light for subsequent tests or continue
     await page.getByTestId('theme-toggle').click();

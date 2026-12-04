@@ -1,13 +1,26 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
-import { testCamera, createCamera } from "../lib/api";
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  CheckCircleIcon,
+  DEFAULT_ALLOWED_STREAM_PORTS,
+  createCamera,
+  testCamera,
+  updateSystemSettings,
+  useSystemSettings,
+  type SystemSettings,
+} from "../lib/api";
+import {
   AlertTriangleIcon,
   CameraIcon,
+  CheckCircleIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  ShieldCheckIcon,
 } from "./Icons";
 import { ModalShell } from "./ui/ModalShell";
+import { PortAllowlistField } from "./ui/PortAllowlistField";
+
+type StreamProtocol = "http" | "https" | "rtsp" | "rtsps" | "file";
 
 function isFootagePath(value: string): boolean {
   const clean = value.trim().replace(/^["']|["']$/g, "").trim();
@@ -19,7 +32,20 @@ function isFootagePath(value: string): boolean {
   );
 }
 
-export type PresetType = "droidcam" | "ipwebcam" | "rtsp" | "custom";
+function defaultPortForProtocol(proto: string): number | null {
+  switch (proto.toLowerCase()) {
+    case "http":
+      return 80;
+    case "https":
+      return 443;
+    case "rtsp":
+      return 554;
+    case "rtsps":
+      return 322;
+    default:
+      return null;
+  }
+}
 
 function extractHostAndPort(rawAddr: string, fallbackPort: string): { host: string; port: string } {
   let host = rawAddr.trim();
@@ -51,15 +77,37 @@ export const ConnectModal = memo(function ConnectModal() {
   const qc = useQueryClient();
   const open = loc.pathname === "/connect/phone";
 
-  const [preset, setPreset] = useState<PresetType>("droidcam");
+  const formId = useId();
+  const hostId = useId();
+  const hostHintId = useId();
+  const hostErrorId = useId();
+  const protoId = useId();
+  const portId = useId();
+  const pathId = useId();
+  const saveCamId = useId();
+  const authPanelId = useId();
+  const portsPanelId = useId();
+  const authUserId = useId();
+  const authPassId = useId();
+
+  const hostInputRef = useRef<HTMLInputElement | null>(null);
+  const usernameInputRef = useRef<HTMLInputElement | null>(null);
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
   const [address, setAddress] = useState("");
-  const [port, setPort] = useState("4747");
-  const [protocol, setProtocol] = useState("http");
-  const [streamPath, setStreamPath] = useState("video");
+  const [port, setPort] = useState("");
+  const [protocol, setProtocol] = useState<StreamProtocol>("http");
+  const [streamPath, setStreamPath] = useState("");
   const [temporary, setTemporary] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [showAuth, setShowAuth] = useState(false);
+  const [showPorts, setShowPorts] = useState(false);
+  const [hostError, setHostError] = useState("");
+  const [portActionError, setPortActionError] = useState("");
+  const [allowingPort, setAllowingPort] = useState(false);
   const [result, setResult] = useState<null | {
     result: string;
     reason_code?: string;
@@ -70,8 +118,11 @@ export const ConnectModal = memo(function ConnectModal() {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
-  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
-  const abortRef = useRef<AbortController | null>(null);
+  const [step, setStep] = useState<1 | 3 | 4>(1);
+
+  const settingsQuery = useSystemSettings(open);
+  const allowedPorts = settingsQuery.data?.allowed_stream_ports ?? DEFAULT_ALLOWED_STREAM_PORTS;
+  const defaultPorts = settingsQuery.data?.default_allowed_stream_ports ?? DEFAULT_ALLOWED_STREAM_PORTS;
 
   useEffect(() => {
     if (!open) {
@@ -79,7 +130,11 @@ export const ConnectModal = memo(function ConnectModal() {
       abortRef.current = null;
       setLoading(false);
       setSaving(false);
+      setAllowingPort(false);
       setSaveError("");
+      setHostError("");
+      setPortActionError("");
+      setShowPassword(false);
       setResult(null);
       setStep(1);
     }
@@ -89,214 +144,256 @@ export const ConnectModal = memo(function ConnectModal() {
     };
   }, [open]);
 
-  // Apply template defaults without locking or resetting user-entered custom parameters
-  const applyPreset = useCallback((targetPreset: PresetType) => {
-    setPreset(targetPreset);
-    setResult(null);
-    setSaveError("");
+  const handleAddressChange = useCallback(
+    (raw: string) => {
+      if (hostError) setHostError("");
+      const trimmed = raw.trim().replace(/^["']|["']$/g, "").trim();
 
-    if (targetPreset === "droidcam") {
-      setProtocol("http");
-      setPort("4747");
-      setStreamPath("video");
-    } else if (targetPreset === "ipwebcam") {
-      setProtocol("http");
-      setPort("8080");
-      setStreamPath("video");
-    } else if (targetPreset === "rtsp") {
-      setProtocol("rtsp");
-      setPort("554");
-      setStreamPath("stream1");
-    } else if (targetPreset === "custom") {
-      if (!protocol) setProtocol("http");
-      if (!port) setPort("8000");
-    }
-  }, [protocol, port]);
+      if (isFootagePath(trimmed)) {
+        setAddress(trimmed);
+        setProtocol("file");
+        setPort("");
+        setStreamPath("");
+        return;
+      }
 
-  // Intelligent URL / IP parser that extracts custom ports and protocols freely
-  const handleAddressChange = useCallback((raw: string) => {
-    const trimmed = raw.trim().replace(/^["']|["']$/g, "").trim();
-    if (isFootagePath(trimmed)) {
-      setAddress(trimmed);
-      setProtocol("file");
-      setPort("");
-      setStreamPath("");
-      return;
-    }
+      if (protocol === "file") {
+        setProtocol("http");
+      }
 
-    if (protocol === "file") {
-      setProtocol("http");
-      setPort("4747");
-      setStreamPath("video");
-    }
+      const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed);
+      const hasExplicitTarget =
+        hasScheme ||
+        trimmed.includes("@") ||
+        trimmed.includes("/") ||
+        /^(?:\[[^\]]+\]|[a-zA-Z0-9.-]+):\d+(?:\/.*)?$/.test(trimmed);
 
-    // Parse full URLs or explicit host:port[/path], skipping partial numeric IPs
-    // (WHATWG new URL coerces shorthand "192.168" -> "192.0.0.168").
-    const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed);
-    const hasExplicitTarget =
-      hasScheme ||
-      trimmed.includes("@") ||
-      trimmed.includes("/") ||
-      /^(?:\[[^\]]+\]|[a-zA-Z0-9.-]+):\d+(?:\/.*)?$/.test(trimmed);
+      if (hasExplicitTarget) {
+        const candidate = hasScheme
+          ? trimmed
+          : `${protocol === "rtsp" || protocol === "rtsps" ? protocol : "http"}://${trimmed}`;
+        const withoutScheme = candidate.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "");
+        const authority = withoutScheme.split("/")[0] || "";
+        const hostPortPart = authority.includes("@")
+          ? authority.split("@").slice(1).join("@")
+          : authority;
+        const rawHost = hostPortPart.startsWith("[")
+          ? hostPortPart
+          : (hostPortPart.split(":")[0] ?? "");
 
-    if (hasExplicitTarget) {
-      const candidate = hasScheme
-        ? trimmed
-        : (protocol === "rtsp" ? "rtsp://" : "http://") + trimmed;
-
-      const withoutScheme = candidate.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "");
-      const authority = withoutScheme.split("/")[0] || "";
-      const hostPortPart = authority.includes("@")
-        ? authority.split("@").slice(1).join("@")
-        : authority;
-      const rawHost = hostPortPart.startsWith("[")
-        ? hostPortPart
-        : (hostPortPart.split(":")[0] ?? "");
-
-      if (!/^\d+(?:\.\d+){0,2}$/.test(rawHost)) {
-        try {
-          const parsed = new URL(candidate);
-          if (parsed.username) {
-            setUsername(decodeURIComponent(parsed.username));
-            setShowAuth(true);
-          }
-          if (parsed.password) {
-            setPassword(decodeURIComponent(parsed.password));
-            setShowAuth(true);
-          }
-          if (parsed.hostname) {
-            setAddress(parsed.hostname);
-            if (parsed.port) {
-              setPort(parsed.port);
-              setPreset("custom");
+        // Preserve partial IPv4 typing like "http://192.168" or "192.168:8080" without expansion.
+        if (!/^\d+(?:\.\d+){0,2}$/.test(rawHost)) {
+          try {
+            const parsed = new URL(candidate);
+            if (parsed.username) {
+              setUsername(decodeURIComponent(parsed.username));
+              setShowAuth(true);
             }
-            if (hasScheme && parsed.protocol) {
-              const proto = parsed.protocol.replace(":", "").toLowerCase();
-              if (["http", "https", "rtsp", "rtsps"].includes(proto)) {
-                setProtocol(proto);
+            if (parsed.password) {
+              setPassword(decodeURIComponent(parsed.password));
+              setShowAuth(true);
+            }
+            if (parsed.hostname) {
+              setAddress(parsed.hostname);
+              if (hasScheme && parsed.protocol) {
+                const proto = parsed.protocol.replace(":", "").toLowerCase();
+                if (proto === "http" || proto === "https" || proto === "rtsp" || proto === "rtsps") {
+                  setProtocol(proto);
+                }
               }
+              if (parsed.port) {
+                setPort(parsed.port);
+              } else if (hasScheme) {
+                setPort("");
+              }
+              const parsedPath = `${parsed.pathname.replace(/^\/+/, "")}${parsed.search}`;
+              if (hasScheme || parsedPath) {
+                setStreamPath(parsedPath);
+              }
+              return;
             }
-            const p = parsed.pathname.replace(/^\/+/, "");
-            if (p) {
-              setStreamPath(p);
-            }
-            return;
+          } catch {
+            // Keep raw text when URL syntax is still incomplete.
           }
-        } catch {
-          // Fallback: standard plain input
         }
       }
-    }
-    setAddress(trimmed);
-  }, [protocol]);
 
-  // Free custom port input handler
+      setAddress(raw);
+    },
+    [hostError, protocol]
+  );
+
   const handlePortChange = useCallback((val: string) => {
-    const clean = val.replace(/\D/g, "");
-    setPort(clean);
-    setPreset("custom");
+    setPort(val.replace(/\D/g, ""));
+    setPortActionError("");
   }, []);
 
-  // Quick port shortcut chip
-  const handleSelectQuickPort = useCallback((p: string) => {
-    setPort(p);
-    setPreset("custom");
-  }, []);
-
-  // Real-time live endpoint preview
-  const liveEndpoint = useMemo(() => {
+  const resolvedTarget = useMemo(() => {
     const cleanAddr = address.trim().replace(/^["']|["']$/g, "").trim();
-    if (!cleanAddr) return "";
-    if (isFootagePath(cleanAddr)) return cleanAddr;
+    if (!cleanAddr) return null;
+
+    if (isFootagePath(cleanAddr) || protocol === "file") {
+      return {
+        endpoint: cleanAddr,
+        isFile: true,
+        host: cleanAddr,
+        finalPort: "",
+        cleanProtocol: "file" as const,
+        portNum: null as number | null,
+      };
+    }
+
     const { host, port: extractedPort } = extractHostAndPort(cleanAddr, port);
-    const cleanProto = protocol.trim() || "http";
+    const cleanProto = protocol || "http";
     const cleanPath = streamPath.trim().replace(/^\/+/, "");
     const portSection = extractedPort ? `:${extractedPort}` : "";
     const pathSection = cleanPath ? `/${cleanPath}` : "";
-    return `${cleanProto}://${host}${portSection}${pathSection}`;
-  }, [address, protocol, port, streamPath]);
+    const explicitNum = extractedPort ? Number(extractedPort) : null;
+    const portNum =
+      explicitNum !== null && Number.isInteger(explicitNum) && explicitNum >= 1 && explicitNum <= 65535
+        ? explicitNum
+        : defaultPortForProtocol(cleanProto);
 
-  const doTest = useCallback(async () => {
-    const cleanAddress = address.trim().replace(/^["']|["']$/g, "").trim();
-    const isFile = isFootagePath(cleanAddress);
+    return {
+      endpoint: `${cleanProto}://${host}${portSection}${pathSection}`,
+      isFile: false,
+      host,
+      finalPort: extractedPort,
+      cleanProtocol: cleanProto,
+      portNum,
+    };
+  }, [address, port, protocol, streamPath]);
 
-    let endpoint = "";
-    if (isFile) {
-      endpoint = cleanAddress;
-    } else {
-      if (!cleanAddress) {
-        setResult({ result: "error", safe_message: "Enter the camera host IP address before testing.", stages: [] });
-        setStep(1);
+  const unallowedPort = useMemo(() => {
+    if (!resolvedTarget || resolvedTarget.isFile || resolvedTarget.portNum === null) return null;
+    return allowedPorts.includes(resolvedTarget.portNum) ? null : resolvedTarget.portNum;
+  }, [allowedPorts, resolvedTarget]);
+
+  const handleUpdateAllowedPorts = useCallback(
+    async (nextPorts: number[]) => {
+      setPortActionError("");
+      const res = await updateSystemSettings({ allowed_stream_ports: nextPorts });
+      qc.setQueryData<SystemSettings | undefined>(["system-settings"], (prev) => ({
+        ...(prev ?? res.settings),
+        ...res.settings,
+      }));
+      await qc.invalidateQueries({ queryKey: ["system-settings"] });
+    },
+    [qc]
+  );
+
+  const handleAllowSinglePort = useCallback(
+    async (targetPort: number): Promise<boolean> => {
+      setAllowingPort(true);
+      setPortActionError("");
+      try {
+        const next = allowedPorts.includes(targetPort)
+          ? allowedPorts
+          : [...allowedPorts, targetPort].sort((a, b) => a - b);
+        await handleUpdateAllowedPorts(next);
+        return true;
+      } catch (err) {
+        setPortActionError(err instanceof Error ? err.message : `Could not allow port ${targetPort}.`);
+        return false;
+      } finally {
+        setAllowingPort(false);
+      }
+    },
+    [allowedPorts, handleUpdateAllowedPorts]
+  );
+
+  const doTest = useCallback(
+    async (overrideProtocol?: StreamProtocol) => {
+      if (!resolvedTarget) {
+        setHostError("Enter a camera URL, IP address, or local video path.");
+        hostInputRef.current?.focus();
         return;
       }
 
-      const cleanPort = port.trim() || (protocol === "rtsp" ? "554" : "8080");
-      const { host, port: finalPort } = extractHostAndPort(cleanAddress, cleanPort);
-      const cleanProtocol = protocol.trim() || "http";
-      const cleanPath = streamPath.trim().replace(/^\/+/, "");
+      const activeProto = overrideProtocol ?? resolvedTarget.cleanProtocol;
+      const endpointToTest =
+        overrideProtocol && !resolvedTarget.isFile
+          ? resolvedTarget.endpoint.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, `${overrideProtocol}://`)
+          : resolvedTarget.endpoint;
 
-      endpoint = `${cleanProtocol}://${host}:${finalPort}${cleanPath ? `/${cleanPath}` : ""}`;
-    }
-
-    abortRef.current?.abort();
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
-
-    setResult(null);
-    setSaveError("");
-    setLoading(true);
-    setStep(3);
-    try {
-      const data = await testCamera({
-        endpoint,
-        ...(isFile ? { protocol: "file" } : {}),
-        ...(username ? { username } : {}),
-        ...(password ? { password } : {}),
-        site_cidr_allowlist: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"],
-        signal: ctrl.signal,
-      });
-      setResult(data);
-      if (data.result === "ok") setStep(4);
-    } catch (e) {
-      if (ctrl.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) {
-        return;
+      if (overrideProtocol && !resolvedTarget.isFile) {
+        setProtocol(overrideProtocol);
       }
-      setResult({ result: "error", safe_message: String(e), stages: [] });
-    } finally {
-      if (abortRef.current === ctrl) abortRef.current = null;
-      setLoading(false);
-    }
-  }, [address, port, protocol, streamPath, username, password]);
+
+      setHostError("");
+      abortRef.current?.abort();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+
+      setResult(null);
+      setSaveError("");
+      setPortActionError("");
+      setLoading(true);
+      setStep(3);
+      try {
+        const data = await testCamera({
+          endpoint: endpointToTest,
+          ...(resolvedTarget.isFile || activeProto === "file" ? { protocol: "file" } : {}),
+          ...(username ? { username } : {}),
+          ...(password ? { password } : {}),
+          site_cidr_allowlist: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "192.0.0.0/24", "100.64.0.0/10"],
+          signal: ctrl.signal,
+        });
+        setResult(data);
+        if (data.result === "ok") {
+          if (data.probe?.resolved_path) {
+            setStreamPath(data.probe.resolved_path.replace(/^\/+/, ""));
+          }
+          setStep(4);
+        }
+      } catch (e) {
+        if (ctrl.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) {
+          return;
+        }
+        setResult({ result: "error", safe_message: String(e), stages: [] });
+      } finally {
+        if (abortRef.current === ctrl) abortRef.current = null;
+        setLoading(false);
+      }
+    },
+    [resolvedTarget, username, password]
+  );
+
+  const handleFormSubmit = useCallback(
+    (e: FormEvent<HTMLFormElement>) => {
+      e.preventDefault();
+      if (!loading) {
+        void doTest();
+      }
+    },
+    [doTest, loading]
+  );
 
   const doSave = useCallback(async () => {
-    const cleanAddress = address.trim().replace(/^["']|["']$/g, "").trim();
-    const isFile = isFootagePath(cleanAddress);
+    if (!resolvedTarget) {
+      setSaveError("Enter the camera address before saving.");
+      return;
+    }
 
-    let endpoint = "";
     let cameraName = "";
-    let cleanProtocol = protocol.trim();
     let sourceType: "smartphone_ip_webcam" | "ip_camera" | "video_footage" = "ip_camera";
 
-    if (isFile) {
-      endpoint = cleanAddress;
-      const fileName = cleanAddress.split(/[/\\]/).pop() || cleanAddress;
+    if (resolvedTarget.isFile) {
+      const fileName = resolvedTarget.host.split(/[/\\]/).pop() || resolvedTarget.host;
       cameraName = `Footage (${fileName})`;
-      cleanProtocol = "file";
       sourceType = "video_footage";
     } else {
-      if (!cleanAddress) {
-        setSaveError("Enter the camera IP address before saving.");
-        return;
-      }
-
-      const cleanPort = port.trim() || (protocol === "rtsp" ? "554" : "8080");
-      const { host, port: finalPort } = extractHostAndPort(cleanAddress, cleanPort);
-      cleanProtocol = cleanProtocol || (finalPort === "554" ? "rtsp" : "http");
-      const cleanPath = streamPath.trim().replace(/^\/+/, "");
-
-      endpoint = `${cleanProtocol}://${host}:${finalPort}${cleanPath ? `/${cleanPath}` : ""}`;
-      const isPhone = cleanProtocol.startsWith("http") && (finalPort === "4747" || finalPort === "8080" || cleanPath.toLowerCase().includes("video"));
-      cameraName = isPhone ? `Camera (${host})` : `${cleanProtocol.toUpperCase()} (${host}:${finalPort})`;
+      const cleanPath = streamPath.trim().replace(/^\/+/, "").toLowerCase();
+      const portLabel = resolvedTarget.finalPort ? `:${resolvedTarget.finalPort}` : "";
+      const isPhone =
+        resolvedTarget.cleanProtocol.startsWith("http") &&
+        (resolvedTarget.finalPort === "4747" ||
+          resolvedTarget.finalPort === "8080" ||
+          resolvedTarget.finalPort === "4444" ||
+          cleanPath.includes("video"));
+      cameraName = isPhone
+        ? `Camera (${resolvedTarget.host})`
+        : `${resolvedTarget.cleanProtocol.toUpperCase()} (${resolvedTarget.host}${portLabel})`;
       sourceType = isPhone ? "smartphone_ip_webcam" : "ip_camera";
     }
 
@@ -308,14 +405,14 @@ export const ConnectModal = memo(function ConnectModal() {
     setSaveError("");
     try {
       await createCamera({
-        endpoint,
+        endpoint: resolvedTarget.endpoint,
         site_id: "00000000-0000-0000-0000-000000000001",
         ...(username ? { username } : {}),
         ...(password ? { password } : {}),
-        site_cidr_allowlist: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"],
+        site_cidr_allowlist: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "192.0.0.0/24", "100.64.0.0/10"],
         name: cameraName,
         source_type: sourceType,
-        protocol: cleanProtocol as string,
+        protocol: resolvedTarget.cleanProtocol,
         temporary,
         signal: ctrl.signal,
       });
@@ -323,29 +420,54 @@ export const ConnectModal = memo(function ConnectModal() {
       setStep(1);
       setResult(null);
       setAddress("");
-      setPort("4747");
+      setPort("");
       setProtocol("http");
-      setStreamPath("video");
+      setStreamPath("");
+      setUsername("");
+      setPassword("");
+      setShowPassword(false);
+      setShowAuth(false);
       setTemporary(false);
       nav("/");
     } catch (err) {
       if (ctrl.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
         return;
       }
-      setSaveError("The camera could not be added. Check the connection and try again.");
+      setSaveError(err instanceof Error ? err.message : "Could not add camera. Check settings and try again.");
     } finally {
       if (abortRef.current === ctrl) abortRef.current = null;
       setSaving(false);
     }
-  }, [address, port, protocol, streamPath, username, password, temporary, qc, nav]);
+  }, [resolvedTarget, streamPath, username, password, temporary, qc, nav]);
 
   const handleClose = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
     nav("/");
   }, [nav]);
-  const handleToggleAuth = useCallback(() => setShowAuth((v) => !v), []);
-  const handleBackToForm = useCallback(() => setStep(1), []);
+
+  const defaultPortPlaceholder = useMemo(() => {
+    const def = defaultPortForProtocol(protocol);
+    return def !== null ? String(def) : "8080";
+  }, [protocol]);
+
+  const blockedPortToAllow =
+    result?.reason_code === "blocked_port" && resolvedTarget && !resolvedTarget.isFile ? resolvedTarget.portNum : null;
+
+  const suggestedScheme = useMemo((): StreamProtocol | null => {
+    if (!result || result.result === "ok" || protocol === "file") return null;
+    const match = /switching Protocol to (https?|rtsps?):\/\//i.exec(result.safe_message);
+    const matchedProto = match?.[1];
+    if (!matchedProto) return null;
+    const candidate = matchedProto.toLowerCase();
+    if (
+      (candidate === "http" || candidate === "https" || candidate === "rtsp" || candidate === "rtsps") &&
+      candidate !== protocol
+    ) {
+      return candidate;
+    }
+    return null;
+  }, [result, protocol]);
 
   if (!open) return null;
 
@@ -354,244 +476,296 @@ export const ConnectModal = memo(function ConnectModal() {
       isOpen={open}
       onClose={handleClose}
       title="Connect Camera Source"
-      subtitle="Stream phone IP webcam, RTSP CCTV, or custom network feed"
+      subtitle="Enter a stream URL, host and port, or local video path"
       icon={<CameraIcon className="w-5 h-5" />}
       iconTone="accent"
-      maxWidth="34rem"
+      maxWidth="36rem"
     >
       {step === 1 && (
-        <div className="space-y-4">
-          {/* Quick Profile Template Bar */}
+        <form id={formId} noValidate onSubmit={handleFormSubmit} className="space-y-4">
+          {/* Primary Address / Full URL Field */}
           <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-xs font-semibold text-[var(--ink-strong)]">
-                Profile Preset
-              </span>
-              <span className="text-[11px] font-mono text-[var(--accent)]">
-                {preset === "droidcam" && "Port 4747 · /video"}
-                {preset === "ipwebcam" && "Port 8080 · /video"}
-                {preset === "rtsp" && "Port 554 · /stream1"}
-                {preset === "custom" && "Custom Port Enabled"}
-              </span>
-            </div>
-            <div className="ui-segment grid grid-cols-2 sm:grid-cols-4 w-full">
-              <button
-                type="button"
-                onClick={() => applyPreset("droidcam")}
-                className={`ui-segment-btn ${preset === "droidcam" ? "active" : ""}`}
-              >
-                DroidCam
-              </button>
-              <button
-                type="button"
-                onClick={() => applyPreset("ipwebcam")}
-                className={`ui-segment-btn ${preset === "ipwebcam" ? "active" : ""}`}
-              >
-                IP Webcam
-              </button>
-              <button
-                type="button"
-                onClick={() => applyPreset("rtsp")}
-                className={`ui-segment-btn ${preset === "rtsp" ? "active" : ""}`}
-              >
-                RTSP CCTV
-              </button>
-              <button
-                type="button"
-                onClick={() => applyPreset("custom")}
-                className={`ui-segment-btn ${preset === "custom" ? "active" : ""}`}
-              >
-                Custom Port
-              </button>
-            </div>
-          </div>
-
-          {/* IP / Host Input */}
-          <div>
-            <label className="block text-xs font-semibold text-[var(--ink-strong)] mb-1.5">
-              Host or IP Address
+            <label htmlFor={hostId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1.5">
+              Stream URL or IP
             </label>
             <input
+              ref={hostInputRef}
+              id={hostId}
+              name="stream_url"
+              type="text"
               value={address}
               onChange={(e) => handleAddressChange(e.target.value)}
               placeholder="e.g. 192.168.1.50 or 10.106.31.201:8000"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              enterKeyHint="go"
               data-testid="stream-url"
+              aria-invalid={hostError ? "true" : "false"}
+              aria-describedby={hostError ? `${hostHintId} ${hostErrorId}` : hostHintId}
               autoFocus
               className="ui-input font-mono"
             />
-            <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
-              Tip: Paste full URLs or enter <span className="font-mono text-[var(--ink-strong)]">IP:PORT</span> directly.
+            <p id={hostHintId} className="mt-1.5 text-[11px] text-[var(--ink-muted)]">
+              Paste a full URL (such as <span className="font-mono text-[var(--ink)]">rtsps://192.0.0.8:8554/live</span>) or enter an IP below.
             </p>
+            {hostError && (
+              <p
+                id={hostErrorId}
+                role="alert"
+                className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[var(--signal)]"
+              >
+                <AlertTriangleIcon className="w-3.5 h-3.5 shrink-0" />
+                <span>{hostError}</span>
+              </p>
+            )}
           </div>
 
-          {/* Protocol, Port & Path Form Fields */}
-          <div className="space-y-2.5">
-            <div className="grid grid-cols-12 gap-2.5">
-              <div className="col-span-4">
-                <label className="block text-xs font-semibold text-[var(--ink-strong)] mb-1.5">
-                  Protocol
-                </label>
-                <select
-                  value={protocol}
-                  onChange={(e) => {
-                    setProtocol(e.target.value);
-                    setPreset("custom");
-                  }}
-                  data-testid="camera-protocol"
-                  className="ui-select w-full cursor-pointer"
+          {/* Network Endpoint Details (Hidden cleanly for local files) */}
+          {protocol !== "file" && (
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                <div className="sm:col-span-4">
+                  <label htmlFor={protoId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1.5">
+                    Protocol
+                  </label>
+                  <select
+                    id={protoId}
+                    name="protocol"
+                    value={protocol}
+                    onChange={(e) => setProtocol(e.target.value as StreamProtocol)}
+                    data-testid="camera-protocol"
+                    className="ui-select w-full font-mono"
+                  >
+                    <option value="http">http://</option>
+                    <option value="https">https://</option>
+                    <option value="rtsp">rtsp://</option>
+                    <option value="rtsps">rtsps://</option>
+                  </select>
+                </div>
+
+                <div className="sm:col-span-3">
+                  <label htmlFor={portId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1.5">
+                    Port
+                  </label>
+                  <input
+                    id={portId}
+                    name="port"
+                    type="text"
+                    value={port}
+                    onChange={(e) => handlePortChange(e.target.value)}
+                    placeholder={defaultPortPlaceholder}
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    maxLength={5}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    data-testid="camera-port"
+                    className="ui-input font-mono"
+                  />
+                </div>
+
+                <div className="sm:col-span-5">
+                  <label htmlFor={pathId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1.5">
+                    Path <span className="font-normal text-[var(--ink-subtle)]">(optional)</span>
+                  </label>
+                  <input
+                    id={pathId}
+                    name="stream_path"
+                    type="text"
+                    value={streamPath}
+                    onChange={(e) => setStreamPath(e.target.value)}
+                    placeholder={protocol.startsWith("rtsp") ? "live" : "video"}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    data-testid="camera-path"
+                    className="ui-input font-mono"
+                  />
+                </div>
+              </div>
+
+              {resolvedTarget && (
+                <div className="text-[11px] text-[var(--ink-muted)] break-all leading-relaxed">
+                  <span>URL: </span>
+                  <code className="text-[var(--ink-strong)] select-all">{resolvedTarget.endpoint}</code>
+                </div>
+              )}
+
+              {/* Proactive Allowlist Warning with 1-Click Allow */}
+              {unallowedPort !== null && (
+                <div
+                  role="status"
+                  data-testid="port-not-allowed-banner"
+                  className="rounded-[var(--r-control)] border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--warn)]"
                 >
-                  <option value="http">HTTP</option>
-                  <option value="https">HTTPS</option>
-                  <option value="rtsp">RTSP</option>
-                  <option value="rtsps">RTSPS</option>
-                </select>
-              </div>
-
-              <div className="col-span-4">
-                <label className="block text-xs font-semibold text-[var(--ink-strong)] mb-1.5">
-                  Port
-                </label>
-                <input
-                  value={port}
-                  onChange={(e) => handlePortChange(e.target.value)}
-                  placeholder="4747"
-                  inputMode="numeric"
-                  maxLength={5}
-                  data-testid="camera-port"
-                  className="ui-input font-mono"
-                />
-              </div>
-
-              <div className="col-span-4">
-                <label className="block text-xs font-semibold text-[var(--ink-strong)] mb-1.5">
-                  Path / Route
-                </label>
-                <input
-                  value={streamPath}
-                  onChange={(e) => {
-                    setStreamPath(e.target.value);
-                    setPreset("custom");
-                  }}
-                  placeholder="video"
-                  data-testid="camera-path"
-                  className="ui-input font-mono"
-                />
-              </div>
-            </div>
-
-            {/* Quick Port Shortcuts */}
-            <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-              <span className="text-[11px] text-[var(--ink-muted)] font-mono">Quick Ports:</span>
-              {(["4747", "8080", "554", "8000", "8554", "9000"] as const).map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => handleSelectQuickPort(p)}
-                  className={`px-2 py-0.5 rounded-[var(--r-badge)] text-[11px] font-mono border transition-colors cursor-pointer ${
-                    port === p
-                      ? "bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent-border)] font-semibold"
-                      : "bg-[var(--bg-recessed)] text-[var(--ink-muted)] border-[var(--line)] hover:text-[var(--ink-strong)] hover:border-[var(--line-strong)]"
-                  }`}
-                >
-                  :{p}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Target Live Stream Preview Box */}
-          <div className="ui-well p-3">
-            <div className="flex items-center justify-between text-[11px] text-[var(--ink-muted)] font-mono mb-1">
-              <span>Target Endpoint Preview</span>
-              <span className={address.trim() ? "text-[var(--ok)] font-semibold" : "text-[var(--ink-subtle)]"}>
-                {address.trim() ? "VALID SYNTAX" : "AWAITING HOST"}
-              </span>
-            </div>
-            <div className="font-mono text-xs text-[var(--ink-strong)] break-all select-all">
-              {liveEndpoint || (
-                <span className="text-[var(--ink-subtle)] italic">
-                  {protocol || "http"}://&lt;host&gt;:{port || "4747"}/{streamPath || "video"}
-                </span>
+                  <span className="flex items-start gap-1.5 min-w-0 leading-snug">
+                    <AlertTriangleIcon className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>
+                      Port <strong className="font-mono">:{unallowedPort}</strong> isn&apos;t allowed yet.
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={allowingPort}
+                    onClick={() => void handleAllowSinglePort(unallowedPort)}
+                    data-testid="quick-allow-port-btn"
+                    className="ui-btn ui-btn-compact shrink-0"
+                  >
+                    {allowingPort ? "Allowing..." : `Allow :${unallowedPort}`}
+                  </button>
+                </div>
               )}
             </div>
-          </div>
+          )}
 
-          {/* Inline Options Row: Auth Toggle + Save Checkbox */}
-          <div className="pt-1 flex items-center justify-between text-xs">
-            <button
-              type="button"
-              onClick={handleToggleAuth}
-              data-testid="toggle-auth"
-              aria-expanded={showAuth}
-              className="font-semibold text-[var(--ink-muted)] hover:text-[var(--ink-strong)] transition-colors cursor-pointer inline-flex items-center gap-1"
-            >
-              <span>{showAuth ? "− Hide credentials" : "+ Add credentials (auth)"}</span>
-            </button>
+          {/* Disclosure Toggles & Persistence Checkbox */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5 text-xs">
+            <div className="flex items-center gap-4">
+              <button
+                type="button"
+                onClick={() => setShowAuth((v) => !v)}
+                data-testid="toggle-auth"
+                aria-expanded={showAuth}
+                aria-controls={authPanelId}
+                className="inline-flex items-center gap-1 font-medium text-[var(--ink-muted)] hover:text-[var(--ink-strong)] cursor-pointer transition-colors"
+              >
+                <span>Credentials</span>
+                {showAuth ? <ChevronUpIcon className="w-3.5 h-3.5" /> : <ChevronDownIcon className="w-3.5 h-3.5" />}
+              </button>
 
-            <label className="inline-flex items-center gap-2 text-[var(--ink)] cursor-pointer select-none">
+              {protocol !== "file" && (
+                <button
+                  type="button"
+                  onClick={() => setShowPorts((v) => !v)}
+                  data-testid="toggle-ports"
+                  aria-expanded={showPorts}
+                  aria-controls={portsPanelId}
+                  className="inline-flex items-center gap-1 font-medium text-[var(--ink-muted)] hover:text-[var(--ink-strong)] cursor-pointer transition-colors"
+                >
+                  <ShieldCheckIcon className="w-3.5 h-3.5" />
+                  <span>Allowed ports ({allowedPorts.length})</span>
+                  {showPorts ? <ChevronUpIcon className="w-3.5 h-3.5" /> : <ChevronDownIcon className="w-3.5 h-3.5" />}
+                </button>
+              )}
+            </div>
+
+            <div className="inline-flex items-center gap-2">
               <input
+                id={saveCamId}
+                name="save_camera"
                 type="checkbox"
                 checked={!temporary}
                 onChange={(e) => setTemporary(!e.target.checked)}
                 className="h-3.5 w-3.5 cursor-pointer"
               />
-              <span className="text-xs font-medium">Save camera</span>
-            </label>
+              <label htmlFor={saveCamId} className="text-xs font-medium text-[var(--ink)] cursor-pointer select-none">
+                Save camera
+              </label>
+            </div>
           </div>
 
           {showAuth && (
-            <div className="ui-well grid grid-cols-2 gap-2.5 p-3">
-              <div>
-                <label className="block text-[11px] font-semibold text-[var(--ink-muted)] mb-1">Username</label>
-                <input
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="admin"
-                  data-testid="username"
-                  className="ui-input"
-                />
+            <div id={authPanelId} className="ui-well space-y-2.5 p-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label htmlFor={authUserId} className="block text-[11px] font-semibold text-[var(--ink-muted)] mb-1">
+                    Username
+                  </label>
+                  <input
+                    ref={usernameInputRef}
+                    id={authUserId}
+                    name="camera_username"
+                    type="text"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="admin"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    data-testid="username"
+                    className="ui-input"
+                  />
+                </div>
+                <div>
+                  <label htmlFor={authPassId} className="block text-[11px] font-semibold text-[var(--ink-muted)] mb-1">
+                    Password
+                  </label>
+                  <div className="relative flex items-center">
+                    <input
+                      ref={passwordInputRef}
+                      id={authPassId}
+                      name="camera_password"
+                      type={showPassword ? "text" : "password"}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="••••••••"
+                      autoComplete="new-password"
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      data-testid="password"
+                      className="ui-input pr-14"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-pressed={showPassword}
+                      data-testid="toggle-password-visibility"
+                      className="absolute right-1.5 rounded-[var(--r-control)] px-2 py-1 text-[11px] font-semibold text-[var(--ink-muted)] hover:text-[var(--ink-strong)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
+                    >
+                      {showPassword ? "Hide" : "Show"}
+                      <span className="sr-only"> password</span>
+                    </button>
+                  </div>
+                </div>
               </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-[var(--ink-muted)] mb-1">Password</label>
-                <input
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  data-testid="password"
-                  className="ui-input"
-                />
-              </div>
+              <p className="text-[11px] text-[var(--ink-muted)] leading-snug">
+                Supports HTTP Basic, HTTP Digest, and RTSP authentication. Query tokens (for example <code className="text-[var(--ink)]">?pwd=</code>) can be pasted into Stream URL.
+              </p>
             </div>
           )}
 
-          {/* Modal Actions */}
+          {showPorts && protocol !== "file" && (
+            <div id={portsPanelId}>
+              <PortAllowlistField
+                ports={allowedPorts}
+                defaultPorts={defaultPorts}
+                highlightPort={resolvedTarget?.portNum ?? null}
+                onChangePorts={handleUpdateAllowedPorts}
+              />
+            </div>
+          )}
+
+          {portActionError && (
+            <p role="alert" className="text-xs text-[var(--signal)]">
+              {portActionError}
+            </p>
+          )}
+
           <div className="pt-3 flex items-center justify-end gap-2 border-t border-[var(--line)]">
-            <button
-              type="button"
-              onClick={handleClose}
-              className="ui-btn"
-            >
+            <button type="button" onClick={handleClose} className="ui-btn">
               Cancel
             </button>
             <button
-              type="button"
-              onClick={doTest}
-              disabled={!address.trim() || loading}
+              type="submit"
+              disabled={loading}
               data-testid="test-connection"
               className="ui-btn-primary"
             >
               {loading ? "Testing..." : "Test connection"}
             </button>
           </div>
-        </div>
+        </form>
       )}
 
       {step === 3 && (
         <div className="space-y-3">
-          <h3 className="text-xs font-semibold text-[var(--ink-muted)]">
-            Validating Connection
-          </h3>
+          <h2 className="text-xs font-semibold text-[var(--ink-muted)]">Checking stream</h2>
           <div className="ui-panel divide-y divide-[var(--line)]">
             {(result?.stages ?? [{ name: "Validating address", status: "running" }]).map((s) => (
               <div key={s.name} className="flex items-center justify-between text-xs px-3.5 py-2.5">
@@ -601,8 +775,8 @@ export const ConnectModal = memo(function ConnectModal() {
                     s.status === "ok"
                       ? "text-[var(--ok)] font-semibold inline-flex items-center gap-1"
                       : s.status === "failed"
-                      ? "text-[var(--signal)] font-semibold inline-flex items-center gap-1"
-                      : "text-[var(--ink-muted)] font-mono"
+                        ? "text-[var(--signal)] font-semibold inline-flex items-center gap-1"
+                        : "text-[var(--ink-muted)] font-mono"
                   }
                 >
                   {s.status === "ok" ? (
@@ -625,6 +799,7 @@ export const ConnectModal = memo(function ConnectModal() {
           {result && (
             <div
               data-testid="test-result"
+              role="status"
               className={`rounded-[var(--r-control)] border p-3 text-xs flex items-start gap-2.5 ${
                 result.result === "ok"
                   ? "bg-[var(--ok-soft)] border-[var(--ok-border)] text-[var(--ok)]"
@@ -642,11 +817,71 @@ export const ConnectModal = memo(function ConnectModal() {
               </div>
             </div>
           )}
+          {portActionError && (
+            <p role="alert" className="text-xs text-[var(--signal)]">
+              {portActionError}
+            </p>
+          )}
           {result && result.result !== "ok" && (
-            <div className="pt-2 flex justify-end gap-2 border-t border-[var(--line)]">
-              <button type="button" onClick={handleBackToForm} className="ui-btn">
+            <div className="pt-2 flex flex-wrap items-center justify-end gap-2 border-t border-[var(--line)]">
+              <button
+                type="button"
+                onClick={() => {
+                  if (result.result === "auth_failed") {
+                    setShowAuth(true);
+                  }
+                  setStep(1);
+                }}
+                className="ui-btn"
+              >
                 Edit connection
               </button>
+              {result.result === "auth_failed" && (
+                <button
+                  type="button"
+                  data-testid="edit-credentials-btn"
+                  onClick={() => {
+                    setShowAuth(true);
+                    setStep(1);
+                    requestAnimationFrame(() => {
+                      if (!username.trim()) {
+                        usernameInputRef.current?.focus();
+                      } else {
+                        passwordInputRef.current?.focus();
+                      }
+                    });
+                  }}
+                  className="ui-btn-primary"
+                >
+                  {username || password ? "Update credentials" : "Enter credentials"}
+                </button>
+              )}
+              {suggestedScheme && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  data-testid="switch-protocol-retry-btn"
+                  onClick={() => void doTest(suggestedScheme)}
+                  className="ui-btn-primary"
+                >
+                  {`Switch to ${suggestedScheme}:// & retry`}
+                </button>
+              )}
+              {blockedPortToAllow !== null && (
+                <button
+                  type="button"
+                  disabled={allowingPort || loading}
+                  data-testid="allow-and-retry-btn"
+                  onClick={() => {
+                    void handleAllowSinglePort(blockedPortToAllow).then((ok) => {
+                      if (ok) void doTest();
+                    });
+                  }}
+                  className="ui-btn-primary"
+                >
+                  {allowingPort ? "Allowing..." : `Allow :${blockedPortToAllow} & retry`}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -663,10 +898,14 @@ export const ConnectModal = memo(function ConnectModal() {
           </div>
           <div className="ui-optical-well p-2.5">
             {result.probe.preview_b64 ? (
-              <img src={result.probe.preview_b64} alt="Preview" className="max-h-56 w-full object-contain rounded-[var(--r-control)] bg-black" />
+              <img
+                src={result.probe.preview_b64}
+                alt="Stream frame preview"
+                className="max-h-56 w-full object-contain rounded-[var(--r-control)] bg-black"
+              />
             ) : (
               <div className="flex h-36 w-full items-center justify-center rounded-[var(--r-control)] bg-black/80 px-4 text-center text-xs font-mono text-[#a1aeaa]">
-                Server verified stream metadata. Live preview will open in the cockpit.
+                Stream metadata verified. Live feed will open in the cockpit.
               </div>
             )}
             <div className="grid grid-cols-3 gap-2 text-[11px] text-[#dae1de] mt-2 pt-2 border-t border-[#283237] font-mono">
@@ -676,12 +915,12 @@ export const ConnectModal = memo(function ConnectModal() {
             </div>
           </div>
           <div className="pt-2 flex justify-end gap-2 border-t border-[var(--line)]">
-            <button type="button" onClick={handleBackToForm} className="ui-btn">
+            <button type="button" onClick={() => setStep(1)} className="ui-btn">
               Edit
             </button>
             <button
               type="button"
-              onClick={doSave}
+              onClick={() => void doSave()}
               disabled={saving}
               data-testid="continue"
               className="ui-btn-primary"
