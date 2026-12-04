@@ -30,6 +30,7 @@ dependencies = [
     "aiosqlite==0.22.1",
     "cryptography>=43.0.0",
     "python-dotenv>=1.0.0",
+    "onnx>=1.17.0",
 ]
 
 [project.optional-dependencies]
@@ -55,6 +56,7 @@ dev = [
     "anyio==4.11.0",
     "respx==0.22.0",
     "factory-boy==3.3.2",
+    "httpx2>=2.17.0",
 ]
 
 [tool.ruff]
@@ -83,29 +85,14 @@ known-first-party = ["ibvap", "scripts", "tests"]
 quote-style = "double"
 
 [tool.pyright]
-typeCheckingMode = "basic"
+typeCheckingMode = "strict"
 pythonVersion = "3.12"
 venvPath = "."
 venv = ".venv"
 include = ["src", "tests", "scripts", "run.py"]
 exclude = ["**/node_modules", "**/__pycache__", "**/.venv", ".venv", "frontend", ".pytest_cache", "data"]
-reportMissingTypeStubs = false
-reportUnknownVariableType = false
-reportUnknownMemberType = false
-reportUnknownArgumentType = false
-reportUnknownParameterType = false
-reportMissingTypeArgument = false
-reportUnusedImport = false
-reportUnusedVariable = false
-reportPrivateUsage = false
-reportAttributeAccessIssue = true
-reportArgumentType = true
-reportReturnType = true
-reportOptionalSubscript = false
-reportOptionalMemberAccess = true
-reportOperatorIssue = false
-reportCallIssue = true
-reportPossiblyUnboundVariable = false
+# Guard platform-only imports (`winreg`, `ctypes.windll`) so Linux CI matches Windows identically.
+reportMissingTypeStubs = true
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

@@ -1,58 +1,47 @@
-# IBVAP Compliance — Model Registry
+# IBVAP Model Registry
 
-**Date:** 2026-08-30
-**Status:** Phase 0 — Stubs only. No model approved for production until checksum + license + evaluation recorded.
-**Policy:** Never silently download weights in production (§4). Every artifact must have entry below before use.
-
-> **Reference prototype note:** `attempt/models/*.onnx` contents inspected 2026-08-30 — several artifacts are placeholders (479 bytes or 137 bytes). Those are NOT valid models (see `attempt/src/sentinel/core/models.py:140-169` validation). IBVAP must not copy them.
+**Status:** Active — Every local artifact must have an entry, verified checksum, and input/output contract before use.
+**Policy:** Never silently download weights in production. Explicit downloads go through `ModelManager` / `POST /api/v1/models/download` with byte-size and ONNX validation.
 
 ---
 
-## 1. Registry Schema (required per artifact)
+## 1. Registry Schema
 
-Each row must fill:
+Each row records:
 
-- `Artifact name & version` — e.g. `yolo26n.pt v1.0 (Ultralytics Jan 2026)`
+- `Artifact name & version`
 - `Task` — `detect` | `face-detect` | `face-embed` | `plate-detect` | `ocr` | `enhance`
-- `Source URL` — canonical download (Ultralytics release, OpenCV Zoo, Paddle, etc.)
-- `SHA-256 checksum` — computed on fetched file; stored here + in `ModelArtifact` DB row
-- `Code license` (SPDX) — license of the architecture/training code
-- `Weight license` (SPDX) — license of pretrained weights (often different)
-- `Training data` — e.g. COCO 2017, WIDER FACE, private plate dataset
-- `Approved use` — `approved` | `pending-legal` | `blocked` | `experimental-disabled-by-default`
-- `Input/output contract` — e.g. `input [1,3,640,640] normalized RGB, output [N,6] x1,y1,x2,y2,score,class`
-- `Preprocessing` — letterbox, normalization, etc.
-- `Thresholds` — inference confidence, NMS, pose gate defaults
-- `Runtime` — `onnxruntime` / `openvino` / `tensorrt`
-- `Evaluation` — link to `docs/evaluation/<model>.md` with precision/recall etc.
-- `Known limitations` — e.g. "does not detect faces"
-- `Approval status` — `gate-passed` / `gate-blocked`
+- `Source URL` — canonical download URL
+- `SHA-256 checksum` — computed on file bytes; checked by `tests/test_model_artifacts.py`
+- `Code license` (SPDX) and `Weight license` (SPDX)
+- `Training data`
+- `Approved use` — `approved` | `gated` | `blocked` | `experimental-disabled-by-default`
+- `Input/output contract`, `Preprocessing`, `Thresholds`, `Runtime`, `Evaluation`, `Known limitations`
 
 ---
 
-## 2. Current Artifacts (Phase 0 Baseline — unverified placeholders flagged)
+## 2. Active Artifacts
 
-### 2.1 General Person/Vehicle Detector — YOLO26 Family (Primary)
+### 2.1 General Person/Vehicle Detector — YOLO26m (Default)
 
 | Field | Value |
 |-------|-------|
-| **Artifacts** | `models/yolo26n.onnx` (10,741,399 B, verified in test suite) |
-| Task | `detect` (COCO 80-class; IBVAP uses person + car/truck/bus/motorcycle/bicycle subset) |
-| Source URL | Ultralytics assets — `https://github.com/ultralytics/ultralytics/releases` (ONNX export at 640x640) |
-| SHA-256 | `5738273eeaddb82150cb75f5a70b75c0651f792a82afcf6c8b4819c038ca57bd` (verified in `tests/test_model_artifacts.py`) |
-| Code license | **AGPL-3.0** (`ultralytics/ultralytics` LICENSE) |
-| Weight license | **AGPL-3.0** by default for Ultralytics trained models |
+| **Artifacts** | `models/yolo26m.onnx` (`81,963,157 B`, verified in test suite); selectable variants `yolo26n`, `yolo26s`, `yolo26l`, `yolo26x` via `YOLO_MODELS_MANIFEST` |
+| Task | `detect` (COCO 80-class; filtered to `person`, `bicycle`, `car`, `motorcycle`, `bus`, `truck`) |
+| Source URL | `https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26m.onnx` |
+| SHA-256 | `5631854916f5d8418169580cde05647f3a1483b21a5026567f122c1fedab973d` (verified in `tests/test_model_artifacts.py`) |
+| Code / Weight license | **AGPL-3.0** (`ultralytics/ultralytics`) |
 | Training data | COCO 2017 (80 classes) |
-| Approved use | **approved** (Evaluation and automated test verification complete) |
-| Input/output | Input: `[1,3,640,640]` RGB normalized [0,1], letterboxed. Output: `[1, 84, 8400]` transposed to `[8400, 84]`, mapped to COCO security classes with multiclass NMS. |
-| Preprocessing | Letterbox preserve aspect, pad 114, RGB, CHW, /255. Scale/pad recorded per frame for source-box remap. |
-| Thresholds | `confidence_threshold 0.35` (IBVAP default), NMS `0.50`. |
-| Runtime | `onnxruntime-directml` (DirectML GPU acceleration) with automatic fallback to `CPUExecutionProvider`. |
-| Evaluation | Measured on AMD Ryzen 7 7435HS CPU (p50: 27.5ms, 36.4 FPS) and NVIDIA GeForce RTX 4050 GPU DirectML (p50: 14.8ms, 67.6 FPS). See `docs/benchmarks.md`. |
-| Known limitations | Does NOT detect faces or plates (handled by dedicated pipelines). |
+| Approved use | **approved** (`yolo26m.onnx` validated in automated tests and benchmarks) |
+| Input/output | Input: `[1,3,640,640]` RGB normalized `[0,1]`, letterboxed. Output: `[1,300,6]` end-to-end detections (`x1,y1,x2,y2,score,cls`) or `[1,84,8400]` legacy layout. |
+| Preprocessing | Letterbox preserving aspect ratio, pad `114`, RGB CHW `/255.0`. Scale/pad recorded per frame for normalized source-box remap. |
+| Thresholds | Default confidence `0.48`, dedup NMS `>= 0.65`. |
+| Runtime | ONNX Runtime (`DmlExecutionProvider` / `CUDAExecutionProvider` with cached FP16 graph under `data/model_cache/` + `IOBinding`, falling back to `CPUExecutionProvider`). |
+| Evaluation | Measured on RTX 4050 Laptop GPU DirectML FP16 (`640x640` p50 `10.47 ms`, 93.2 FPS) and AMD Ryzen 7 7435HS CPU 8T (p50 `264.83 ms`, 3.7 FPS). See `docs/benchmarks.md`. |
+| Known limitations | Does NOT detect faces or plates (handled by dedicated pipelines). CPU-only hosts should select `yolo26n` or `yolo26s`. |
 | Approval status | `gate-passed` |
 
-**Licensing gate excerpt (see ADR-0004):** Ultralytics dual-licenses AGPL-3.0 vs Enterprise. FAQ triggers Enterprise for closed-source commercial deployments without open-sourcing derivative work. Permissive alternative (RF-DETR Apache-2.0) remains documented for non-AGPL environments.
+**Licensing note (see ADR-0004):** Ultralytics dual-licenses AGPL-3.0 vs Enterprise. Closed-source commercial deployments without AGPL source disclosure require an Enterprise license or an Apache-2.0 alternative detector (e.g., RF-DETR).
 
 ### 2.2 Face Detection — YuNet + SFace (OpenCV Zoo)
 
@@ -62,17 +51,15 @@ Each row must fill:
 | Task | `face-detect` (YuNet) → 5 landmarks + `face-embed` (SFace 128-d cosine matching) |
 | Source URL | OpenCV Zoo — `https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx` + `https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx` |
 | SHA-256 | YuNet: `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4`<br>SFace: `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` (verified in `tests/test_model_artifacts.py`) |
-| Code license | OpenCV Zoo code: **Apache-2.0** |
-| Weight license | **Apache-2.0** (OpenCV Zoo permissive distribution) |
+| Code / Weight license | **Apache-2.0** (OpenCV Zoo) |
 | Training data | WIDER FACE (YuNet), CASIA-WebFace (SFace) |
-| Approved use | YuNet face detection **approved** for bounding boxes, landmarks, blur score, and illumination; SFace biometric identity recognition **gated behind privacy authorization** (`enable_face_identity=False` by default). |
-| Input/output | YuNet: input dynamic size `(w,h)`, output `[N,15]` (x,y,w,h + 5×(x,y) + score). SFace: input crop aligned `112×112`, output 128-d normalized embedding. |
-| Preprocessing | BGR input, dynamic `setInputSize((w,h))`; SFace aligned crop. |
-| Thresholds | YuNet `confidence 0.65`, SFace cosine similarity threshold `0.363`. |
-| Runtime | OpenCV DNN (`cv2.FaceDetectorYN`/`cv2.FaceRecognizerSF`) — CPU. |
-| Evaluation | Measured on AMD Ryzen 7 7435HS CPU (YuNet p50: 6.2ms, 161.3 FPS; SFace p50: 11.4ms, 87.7 FPS). See `docs/benchmarks.md`. |
-| Known limitations | Not a liveness detector; low-light/occlusion degrades; must not infer intent/ethnicity. |
-| Approval status | `gate-passed` (Face detector approved; identity matcher gated by policy) |
+| Approved use | YuNet face detection **approved**; SFace biometric matching controlled via pipeline watchlist/privacy settings. |
+| Input/output | YuNet: dynamic tiling / `640x640` ORT inference + OpenCV fallback, output `[N,15]` (`x,y,w,h` + 5 landmarks + score). SFace: `112x112` aligned RGB crop, output 128-d normalized embedding. |
+| Thresholds | YuNet `confidence 0.45` (configurable), SFace cosine similarity matching + quality gates (blur/pose/illumination). |
+| Runtime | ONNX Runtime (`DmlExecutionProvider` / `CPUExecutionProvider`; SFace cached FP16 with `IOBinding`), OpenCV DNN kept for crop alignment and fallback. |
+| Evaluation | Measured on host RTX 4050 + Ryzen 7 7435HS: YuNet ORT `p50=5.94 ms` (`640x480`), SFace ORT FP16 `p50=1.13 ms` (`112x112`). See `docs/benchmarks.md`. |
+| Known limitations | Not a liveness detector; severe occlusion degrades confidence. |
+| Approval status | `gate-passed` |
 
 ### 2.3 Plate Detection — Dedicated Plate Detector
 
@@ -115,9 +102,9 @@ Each row must fill:
 
 ## 3. Model Download & Verification Policy
 
-1. **No silent download in production.** `ModelManager.ensure_model()` must raise `FileNotFoundError` with actionable message if artifact missing; only explicit CLI `setup --weights` or admin endpoint (with audit) downloads.
-2. **Input-dependent validation.** Per `attempt/src/sentinel/core/models.py:_is_valid_onnx_model` — graph output must depend on image input; constant-only graphs rejected. IBVAP ports this verification in `tests/test_model_artifacts.py` and `tests/test_detector_real.py`.
-3. **SHA-256 recorded.** After fetch, compute `hashlib.sha256(file.read()).hexdigest()` and compare to registry; store in `model_artifacts.sha256`.
+1. **No silent download in production.** Missing default weights raise `FileNotFoundError`; explicit downloads run via `ModelManager` / `POST /api/v1/models/download`.
+2. **Input-dependent validation.** Graph outputs must depend on the input tensor (`ModelManager._is_valid_onnx_model`); constant/placeholder graphs are rejected (`tests/test_model_artifacts.py` and `tests/test_detector_real.py`).
+3. **SHA-256 recorded.** After fetch, compute `hashlib.sha256(file.read()).hexdigest()` and compare to the registry entry.
 4. **Separate code/weight licenses reviewed.** AGPL copyleft weights cannot be silently bundled into proprietary binary distribution.
 5. **Evaluation before promotion.** Each artifact evaluated with measured host latency, throughput, and accuracy. See `docs/benchmarks.md`.
 
@@ -125,7 +112,7 @@ Each row must fill:
 
 ## 4. Completed Actions & Ongoing Registry Maintenance
 
-- [x] Verified `models/yolo26n.onnx` SHA-256 (`5738273eeaddb82150cb75f5a70b75c0651f792a82afcf6c8b4819c038ca57bd`, 10,741,399 B) and tested with DirectML GPU / CPU runtime in `tests/test_model_artifacts.py` & `tests/test_detector_real.py`.
+- [x] Verified `models/yolo26m.onnx` SHA-256 (`5631854916f5d8418169580cde05647f3a1483b21a5026567f122c1fedab973d`, 81,963,157 B) and tested with DirectML FP16 IOBinding / CPU runtime in `tests/test_model_artifacts.py` & `tests/test_detector_real.py`.
 - [x] Verified `models/face_detection_yunet_2023mar.onnx` (`8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4`, 232,589 B) and `models/face_recognition_sface_2021dec.onnx` (`0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79`, 38,696,353 B) from OpenCV Zoo with automated test suite in `tests/test_face_real.py`.
 - [x] Implemented dedicated plate contour localization and temporal voting consensus engine, tested in `tests/test_anpr_real.py`.
 - [x] Evaluated host performance metrics across CPU and DirectML GPU in `scripts/benchmark.py` and recorded in `docs/benchmarks.md`.

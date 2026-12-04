@@ -5,7 +5,7 @@ Multi-camera video analytics server and dashboard for RTSP/phone streams and rec
 ## What it does
 
 - pulls live video from RTSP/RTSPS cameras, mobile MJPEG streams (IP Webcam / DroidCam), or uploaded mp4/mkv/avi clips using PyAV
-- detects people and vehicles with `yolo26n` on ONNX Runtime (DirectML GPU on Windows when available, CPU fallback otherwise) and tracks them across frames
+- detects people and vehicles with `yolo26m` on ONNX Runtime (DirectML GPU on Windows or CUDA on Linux with FP16 graph caching, CPU fallback otherwise) and tracks them across frames
 - lets you draw polygon restricted zones, tripwires, and loitering rules in the UI, saving a frame snapshot and target crop whenever an alert triggers
 - optional face watchlist matching (YuNet + SFace) and license plate OCR (PaddleOCR with multi-frame voting to filter noisy reads)
 - 4-point perspective calibration to project detections onto a 2D top-down view
@@ -31,7 +31,7 @@ uv run python run.py
 
 Built and tested on a Windows 11 laptop with an **AMD Ryzen 7 7435HS** and an **NVIDIA GeForce RTX 4050 Laptop GPU (6 GB)** running `onnxruntime-directml`.
 
-At `640x640`, `yolo26n.onnx` runs at **179.2 FPS** (`5.58 ms` p50) on DirectML GPU and **36.0 FPS** (`27.77 ms` p50) on CPU. Full numbers for YuNet, SFace, tracker, and decode are in [docs/benchmarks.md](docs/benchmarks.md), or you can benchmark on your own machine:
+At `640x640`, `yolo26m.onnx` runs at **93.2 FPS** (`10.47 ms` p50) on DirectML FP16 and the full video + face pipeline (`MiniPipeline` on `test_upload_face.mp4`) runs at **76.0 FPS** (`12.58 ms` p50). On CPU only (8 threads), `yolo26m` drops to **3.7 FPS** (`264.83 ms` p50), so switch to `yolo26n` or `yolo26s` in `/api/v1/models` if you don't have a GPU. Full numbers for YuNet, SFace, tracker, and decode are in [docs/benchmarks.md](docs/benchmarks.md), or you can benchmark on your own machine:
 
 ```bash
 uv run python scripts/benchmark.py

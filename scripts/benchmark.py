@@ -1,9 +1,9 @@
 """IBVAP Real Hardware Benchmarking Suite.
 
 Measures actual hardware execution performance on the host machine:
-- ONNX Object Detector (YOLO26n on CPU and DirectML GPU)
-- YuNet Face Detector (OpenCV Zoo)
-- SFace Biometric Recognizer (OpenCV Zoo)
+- ONNX Object Detector (YOLO26m on CPU and DirectML GPU)
+- YuNet Face Detector (ONNX Runtime / OpenCV Zoo)
+- SFace Biometric Recognizer (ONNX Runtime / OpenCV Zoo)
 - CentroidTracker (Multi-object tracking)
 - PyAV Video Demuxing and H.264 Software Decoding
 
@@ -26,14 +26,22 @@ from typing import Any
 import av
 import cv2
 import numpy as np
-import onnxruntime as ort
+import onnxruntime as ort  # pyright: ignore[reportMissingTypeStubs]
 
 from ibvap.core.face import FaceDetector, FaceRecognizer
+from ibvap.core.onnx_utils import (
+    build_session_options,
+    prepare_cached_ort_model,
+    runtime_from_active_providers,
+    setup_static_iobinding,
+)
 from ibvap.core.tracker import CentroidTracker
 
 
 def get_system_info() -> dict[str, Any]:
     """Gather detailed host system hardware and software environment details."""
+    ort_mod: Any = ort
+    av_mod: Any = av
     info: dict[str, Any] = {
         "os": platform.platform(),
         "platform": f"{platform.system()} {platform.release()} ({platform.machine()})",
@@ -43,18 +51,19 @@ def get_system_info() -> dict[str, Any]:
         "gpu": "Unknown GPU",
         "driver_version": "N/A",
         "vram_mb": 0,
-        "ort_version": ort.__version__,
-        "ort_providers": ort.get_available_providers(),
+        "ort_version": str(ort_mod.__version__),
+        "ort_providers": list(ort_mod.get_available_providers()),
         "opencv_version": cv2.__version__,
-        "pyav_version": av.__version__,
+        "pyav_version": str(av_mod.__version__),
     }
 
     # Query CPU Name on Windows
     try:
         import winreg
 
-        k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0")  # pyright: ignore[reportAttributeAccessIssue] # winreg exists only on Windows; Linux CI sees empty stubs (runtime guarded by try/except)
-        info["cpu"] = winreg.QueryValueEx(k, "ProcessorNameString")[0].strip()  # pyright: ignore[reportAttributeAccessIssue] # winreg exists only on Windows (runtime guarded by try/except)
+        winreg_mod: Any = winreg
+        k = winreg_mod.OpenKey(winreg_mod.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0")
+        info["cpu"] = str(winreg_mod.QueryValueEx(k, "ProcessorNameString")[0]).strip()
     except Exception:
         info["cpu"] = platform.processor() or "Unknown CPU"
 
@@ -76,7 +85,8 @@ def get_system_info() -> dict[str, Any]:
 
         ms = MEMORYSTATUSEX()
         ms.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
-        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):  # pyright: ignore[reportAttributeAccessIssue] # ctypes.windll exists only on Windows (runtime guarded by try/except)
+        ctypes_mod: Any = ctypes
+        if ctypes_mod.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
             info["ram_gb"] = round(ms.ullTotalPhys / (1024**3), 1)
     except Exception:
         pass
@@ -101,7 +111,7 @@ def get_system_info() -> dict[str, Any]:
 
 
 def benchmark_onnx_detector(
-    model_path: str = "models/yolo26n.onnx",
+    model_path: str = "models/yolo26m.onnx",
     runs: int = 20,
     provider: str | None = None,
 ) -> dict[str, Any]:
@@ -109,35 +119,50 @@ def benchmark_onnx_detector(
     if not os.path.exists(model_path):
         raise FileNotFoundError(f"Model file not found: {model_path}")
 
-    providers = [provider] if provider else None
-    sess_options = ort.SessionOptions()
-    sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    sess_options.enable_mem_pattern = True
-    sess_options.enable_cpu_mem_arena = True
-    avail = ort.get_available_providers()
+    ort_mod: Any = ort
+    providers: list[str] | None = [provider] if provider else None
+    sess_options = build_session_options()
+    avail: list[str] = [str(p) for p in ort_mod.get_available_providers()]
     if provider == "DmlExecutionProvider" or (provider is None and "DmlExecutionProvider" in avail):
         if providers is None:
             providers = ["DmlExecutionProvider", "CPUExecutionProvider"]
-        prov_options = [{"device_id": 0} if p == "DmlExecutionProvider" else {} for p in providers]
+        prov_options: list[dict[str, Any]] | None = [
+            {"device_id": 0} if p == "DmlExecutionProvider" else {} for p in providers
+        ]
     else:
         prov_options = None
-    session = ort.InferenceSession(
-        model_path, sess_options=sess_options, providers=providers, provider_options=prov_options
-    )
-    active_provider = session.get_providers()[0]
 
-    input_name = session.get_inputs()[0].name
+    use_fp16 = providers is not None and any(p in ("DmlExecutionProvider", "CUDAExecutionProvider") for p in providers)
+    load_path = str(prepare_cached_ort_model(model_path, fp16=True)) if use_fp16 else model_path
+    session: Any = ort_mod.InferenceSession(
+        load_path, sess_options=sess_options, providers=providers, provider_options=prov_options
+    )
+    active_providers = [str(p) for p in session.get_providers()]
+    active_provider = active_providers[0]
+    runtime = runtime_from_active_providers(active_providers)
+
+    input_name = str(session.get_inputs()[0].name)
+    output_name = str(session.get_outputs()[0].name)
+    io_binding, out_buf, out_ort = setup_static_iobinding(session, runtime=runtime)
     blob = np.random.randn(1, 3, 640, 640).astype(np.float32)
+
+    def _run_once() -> None:
+        if io_binding is not None and out_buf is not None and out_ort is not None:
+            io_binding.bind_cpu_input(input_name, blob)
+            io_binding.bind_ortvalue_output(output_name, out_ort)
+            session.run_with_iobinding(io_binding)
+        else:
+            session.run(None, {input_name: blob})
 
     # Warm-up iterations
     for _ in range(3):
-        session.run(None, {input_name: blob})
+        _run_once()
 
     # Benchmark runs
     latencies: list[float] = []
     for _ in range(runs):
         t0 = time.perf_counter()
-        session.run(None, {input_name: blob})
+        _run_once()
         dt = (time.perf_counter() - t0) * 1000.0
         latencies.append(dt)
 
@@ -281,15 +306,16 @@ def benchmark_decoder(runs: int = 60) -> dict[str, Any]:
     """Measure PyAV H.264 video demuxing and decoding performance."""
     # Synthesize in-memory H.264 video
     buf = io.BytesIO()
-    container = av.open(buf, mode="w", format="mp4")
-    stream = container.add_stream("h264", rate=30)
+    av_mod: Any = av
+    container: Any = av_mod.open(buf, mode="w", format="mp4")
+    stream: Any = container.add_stream("h264", rate=30)
     stream.width = 640
     stream.height = 480
     stream.pix_fmt = "yuv420p"
 
     for _ in range(runs):
         img = np.zeros((480, 640, 3), dtype=np.uint8)
-        frame = av.VideoFrame.from_ndarray(img, format="bgr24")
+        frame: Any = av_mod.VideoFrame.from_ndarray(img, format="bgr24")
         for packet in stream.encode(frame):
             container.mux(packet)
     for packet in stream.encode():
@@ -298,7 +324,7 @@ def benchmark_decoder(runs: int = 60) -> dict[str, Any]:
 
     # Decode benchmark
     buf.seek(0)
-    in_container = av.open(buf, mode="r")
+    in_container: Any = av_mod.open(buf, mode="r")
     latencies: list[float] = []
     decoded_count = 0
     t_start = time.perf_counter()
@@ -338,21 +364,21 @@ def run_system_benchmarks(num_runs: int = 15) -> dict[str, Any]:
 
     benchmarks: dict[str, Any] = {}
 
-    # 1. YOLO26n ONNX Detector on DirectML (GPU) if available
+    # 1. YOLO26m ONNX Detector on DirectML (GPU) if available
     if "DmlExecutionProvider" in sys_info["ort_providers"]:
         try:
             benchmarks["onnx_detector_dml"] = benchmark_onnx_detector(
-                model_path="models/yolo26n.onnx",
+                model_path="models/yolo26m.onnx",
                 runs=num_runs,
                 provider="DmlExecutionProvider",
             )
         except Exception as e:
             benchmarks["onnx_detector_dml_error"] = str(e)
 
-    # 2. YOLO26n ONNX Detector on CPU
+    # 2. YOLO26m ONNX Detector on CPU
     try:
         benchmarks["onnx_detector_cpu"] = benchmark_onnx_detector(
-            model_path="models/yolo26n.onnx",
+            model_path="models/yolo26m.onnx",
             runs=num_runs,
             provider="CPUExecutionProvider",
         )
@@ -456,28 +482,28 @@ def generate_markdown_report(results: dict[str, Any]) -> str:
         p50, p95, p99 = dml["p50_ms"], dml["p95_ms"], dml["p99_ms"]
         mean, fps = dml["mean_ms"], dml["fps"]
         lines.append(
-            f"| **YOLO26n Object Detector** | `DirectML (RTX 4050)` | `640x640x3` | "
+            f"| **YOLO26m Object Detector** | `DirectML FP16 (RTX 4050)` | `640x640x3` | "
             f"**{p50:.2f}** | **{p95:.2f}** | **{p99:.2f}** | {mean:.2f} | **{fps:.1f} FPS** |"
         )
     if cpu:
         p50, p95, p99 = cpu["p50_ms"], cpu["p95_ms"], cpu["p99_ms"]
         mean, fps = cpu["mean_ms"], cpu["fps"]
         lines.append(
-            f"| **YOLO26n Object Detector** | `CPU (Ryzen 7 7435HS)` | `640x640x3` | "
+            f"| **YOLO26m Object Detector** | `CPU 8T (Ryzen 7 7435HS)` | `640x640x3` | "
             f"**{p50:.2f}** | **{p95:.2f}** | **{p99:.2f}** | {mean:.2f} | **{fps:.1f} FPS** |"
         )
     if face_det:
         p50, p95, p99 = face_det["p50_ms"], face_det["p95_ms"], face_det["p99_ms"]
         mean, fps = face_det["mean_ms"], face_det["fps"]
         lines.append(
-            f"| **YuNet Face Detector** | `OpenCV DNN (CPU)` | `640x480x3` | "
+            f"| **YuNet Face Detector** | `ORT DirectML / CPU` | `640x480x3` | "
             f"**{p50:.2f}** | **{p95:.2f}** | **{p99:.2f}** | {mean:.2f} | **{fps:.1f} FPS** |"
         )
     if face_rec:
         p50, p95, p99 = face_rec["p50_ms"], face_rec["p95_ms"], face_rec["p99_ms"]
         mean, fps = face_rec["mean_ms"], face_rec["fps"]
         lines.append(
-            f"| **SFace Face Embedder** | `OpenCV DNN (CPU)` | `112x112x3` | "
+            f"| **SFace Face Embedder** | `ORT FP16 DirectML / CPU` | `112x112x3` | "
             f"**{p50:.2f}** | **{p95:.2f}** | **{p99:.2f}** | {mean:.2f} | **{fps:.1f} FPS** |"
         )
     if tracker:
@@ -536,8 +562,8 @@ def generate_markdown_report(results: dict[str, Any]) -> str:
             "",
             "| Artifact / Model | Format / Checksum | Status | Verified Capabilities |",
             "| :--- | :--- | :---: | :--- |",
-            "| `models/yolo26n.onnx` | ONNX (10.7 MB) | **VERIFIED** | "
-            "Real weights loaded, 80 COCO classes, DirectML GPU/CPU. |",
+            "| `models/yolo26m.onnx` | ONNX (82.0 MB / 41.1 MB FP16) | **VERIFIED** | "
+            "Ultralytics YOLO26m e2e weights, 80 COCO classes, DirectML FP16 IOBinding / CPU. |",
             "| `models/face_detection_yunet_2023mar.onnx` | ONNX (232 KB) | **VERIFIED** | "
             "OpenCV Zoo YuNet, dynamic sizing, 5 landmarks, blur/pose. |",
             "| `models/face_recognition_sface_2021dec.onnx` | ONNX (38.7 MB) | **VERIFIED** | "

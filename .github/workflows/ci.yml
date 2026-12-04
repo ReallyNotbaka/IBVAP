@@ -43,7 +43,7 @@ jobs:
         run: uv run ruff format --check .
       - name: Ruff lint
         run: uv run ruff check .
-      - name: Pyright (basic gate)
+      - name: Pyright (strict typecheck)
         run: uv run pyright
       - name: Pytest (fast gate)
         env:
