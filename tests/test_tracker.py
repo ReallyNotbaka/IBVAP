@@ -6,14 +6,14 @@ from ibvap.core.tracker import CentroidTracker
 def test_tracker_persistence_and_iou() -> None:
     trk = CentroidTracker(iou_threshold=0.3, max_age=5)
     # first detection
-    tracks, new, terminated = trk.update(
+    tracks, new, _terminated = trk.update(
         [{"bbox_norm": (0.4, 0.4, 0.6, 0.6), "class_name": "person", "class_id": 0, "confidence": 0.9}], timestamp=0.0
     )
     assert len(tracks) == 1
     assert len(new) == 1
     tid = tracks[0].track_id
     # second frame slightly moved - should retain same id
-    tracks, new, terminated = trk.update(
+    tracks, new, _terminated = trk.update(
         [{"bbox_norm": (0.41, 0.41, 0.61, 0.61), "class_name": "person", "class_id": 0, "confidence": 0.9}],
         timestamp=0.1,
     )

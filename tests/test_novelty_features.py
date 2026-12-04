@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 from fastapi.testclient import TestClient
 
@@ -25,7 +27,10 @@ from ibvap.core.vision_filters import (
     apply_white_hot_flir,
     process_tactical_filter,
 )
-from ibvap.services.stream_worker import _CAMERAS, _OBSERVATIONS
+from ibvap.services.stream_worker import (
+    _CAMERAS,  # pyright: ignore[reportPrivateUsage]
+    _OBSERVATIONS,  # pyright: ignore[reportPrivateUsage]
+)
 
 
 def test_planar_homography_4_point_calibration():
@@ -268,15 +273,14 @@ def test_tactical_api_endpoints(api_client: TestClient):
 def test_radar_calibration_validators_reject_bad_payloads(api_client: TestClient):
     """Task 5 contract: radar validators 422 (mismatched counts, >8 points,
     non-finite floats) before anything reaches the estimator."""
-    base = {
+    ground_pts = [[-10.0, 2.0], [10.0, 2.0], [-10.0, 30.0], [10.0, 30.0]]
+    base: dict[str, Any] = {
         "camera_id": "cam-radar-1",
         "image_points": [[0.1, 0.9], [0.9, 0.9], [0.2, 0.3], [0.8, 0.3]],
-        "ground_points": [[-10.0, 2.0], [10.0, 2.0], [-10.0, 30.0], [10.0, 30.0]],
+        "ground_points": ground_pts,
         "azimuth_deg": 180.0,
     }
-
-    # mismatched correspondence counts
-    bad_counts = dict(base, ground_points=base["ground_points"][:3])
+    bad_counts = {**base, "ground_points": ground_pts[:3]}
     r = api_client.post("/api/v1/tactical/radar/calibrate", json=bad_counts)
     assert r.status_code == 422, r.text
 
@@ -328,9 +332,9 @@ def test_handover_engine_eviction_without_key_error():
     assert len(engine.dossiers) <= 5
 
     # Reverse lookup maps must not point to deleted dossiers
-    assert all(v in engine.dossiers for v in engine._track_map.values())
-    assert all(v in engine.dossiers for v in engine._identity_map.values())
-    assert all(v in engine.dossiers for v in engine._plate_map.values())
+    assert all(v in engine.dossiers for v in engine._track_map.values())  # pyright: ignore[reportPrivateUsage]
+    assert all(v in engine.dossiers for v in engine._identity_map.values())  # pyright: ignore[reportPrivateUsage]
+    assert all(v in engine.dossiers for v in engine._plate_map.values())  # pyright: ignore[reportPrivateUsage]
 
     # Re-observing an evicted track (e.g. track 1) must NOT crash with KeyError
     reobserved = {
@@ -347,7 +351,7 @@ def test_handover_engine_eviction_without_key_error():
     }
     dossiers = engine.update_observations(cams, reobserved)
     assert len(dossiers) <= 5
-    assert all(v in engine.dossiers for v in engine._track_map.values())
+    assert all(v in engine.dossiers for v in engine._track_map.values())  # pyright: ignore[reportPrivateUsage]
 
 
 def test_vision_filters_empty_guard():

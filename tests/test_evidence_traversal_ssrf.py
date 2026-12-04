@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -83,7 +84,7 @@ def test_validate_event_id_unit():
             validate_event_id(bad)
 
 
-def test_get_evidence_file_traversal_returns_none(tmp_path):
+def test_get_evidence_file_traversal_returns_none(tmp_path: Path) -> None:
     from ibvap.core.evidence import get_evidence_file
 
     # Even if a file exists outside base_dir, traversal ids must not resolve to it.
@@ -93,7 +94,7 @@ def test_get_evidence_file_traversal_returns_none(tmp_path):
     assert get_evidence_file("..%2Foutside", kind="snapshot", base_dir=tmp_path) is None
 
 
-def test_webhook_save_settings_ssrf_blocked(client: TestClient):
+def test_webhook_save_settings_ssrf_blocked(client: TestClient) -> None:
     r = client.post(
         "/api/v1/system/settings",
         json={
@@ -104,7 +105,7 @@ def test_webhook_save_settings_ssrf_blocked(client: TestClient):
     assert r.status_code == 400
 
 
-def test_mutating_route_requires_token_when_configured(monkeypatch):
+def test_mutating_route_requires_token_when_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     from ibvap.api.app import create_app as _create
 
     monkeypatch.setenv("IBVAP_API_TOKEN", "test-secret-token")
@@ -130,7 +131,7 @@ def test_mutating_route_requires_token_when_configured(monkeypatch):
     assert r4.status_code == 200
 
 
-def test_mutating_routes_fail_closed_without_token(monkeypatch):
+def test_mutating_routes_fail_closed_without_token(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fix-round 1: no anonymous mode — unset IBVAP_API_TOKEN still 401s."""
     from ibvap.api.app import create_app as _create
 
@@ -140,7 +141,7 @@ def test_mutating_routes_fail_closed_without_token(monkeypatch):
     assert c.delete("/api/v1/events").status_code == 401
 
 
-_MISSING_AUTH_CASES = [
+_MISSING_AUTH_CASES: list[tuple[str, str, dict[str, Any]]] = [
     ("POST", "/api/v1/system/settings", {"json": {"c2_webhook_enabled": False}}),
     ("POST", "/api/v1/system/webhook/test", {"json": {"url": "https://8.8.8.8/hook"}}),
     ("POST", "/api/v1/cameras", {"json": {"name": "x", "site_id": "s", "endpoint": "synthetic://probe"}}),
@@ -178,20 +179,20 @@ _MISSING_AUTH_CASES = [
 
 
 @pytest.mark.parametrize(("method", "path", "kwargs"), _MISSING_AUTH_CASES)
-def test_mutating_routes_require_auth(anon_client: TestClient, method: str, path: str, kwargs: dict):
+def test_mutating_routes_require_auth(anon_client: TestClient, method: str, path: str, kwargs: dict[str, Any]) -> None:
     """Fix-round 1: every mutating route 401s without a token (auth runs first)."""
     r = anon_client.request(method, path, **kwargs)
     assert r.status_code == 401, f"{method} {path} -> {r.status_code}"
 
 
-def test_read_routes_stay_open_without_token(anon_client: TestClient):
+def test_read_routes_stay_open_without_token(anon_client: TestClient) -> None:
     assert anon_client.get("/api/v1/system/settings").status_code == 200
     assert anon_client.get("/api/v1/events").status_code == 200
 
 
-async def test_mjpeg_stream_has_no_wildcard_cors():
+async def test_mjpeg_stream_has_no_wildcard_cors() -> None:
     from ibvap.api.routes.cameras import camera_stream
-    from ibvap.services.stream_worker import _CAMERAS
+    from ibvap.services.stream_worker import _CAMERAS  # pyright: ignore[reportPrivateUsage]
 
     _CAMERAS["cors-probe"] = {"id": "cors-probe", "endpoint": "synthetic://probe"}
     try:

@@ -19,6 +19,7 @@ from typing import Any
 import numpy as np
 import pytest
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ibvap.core.camera_state import CameraState, CameraStateMachine
 from ibvap.core.detector import MockPersonDetector
@@ -118,7 +119,7 @@ def test_camera_rapid_reconnect_epoch_isolation() -> None:
     assert sm.stream_epoch == 0
 
     # Populate tracker with track in epoch 0
-    tracks_epoch0, new0, _ = tracker.update(
+    tracks_epoch0, _, _ = tracker.update(
         [{"bbox_norm": (0.4, 0.4, 0.6, 0.6), "class_name": "person", "class_id": 0, "confidence": 0.95}],
         timestamp=100.0,
     )
@@ -155,7 +156,7 @@ def test_camera_rapid_reconnect_epoch_isolation() -> None:
 
 
 @pytest.mark.asyncio
-async def test_transactional_outbox_failure_isolation(memory_db) -> None:
+async def test_transactional_outbox_failure_isolation(memory_db: async_sessionmaker[AsyncSession]) -> None:
     """Test transactional outbox failure isolation and rollback.
 
     Verifies:

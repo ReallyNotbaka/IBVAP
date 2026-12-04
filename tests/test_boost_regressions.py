@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -28,10 +30,12 @@ def test_bug_7_evidence_manifest_snapshot_less_clip(tmp_path: object, monkeypatc
     shutil.rmtree(evidence_dir, ignore_errors=True)
 
     ring = PacketRingBuffer(max_seconds=10.0)
+
     # Monkeypatch the clip path format to point to a non-existent directory
-    monkeypatch.setattr(
-        "ibvap.core.evidence.Path", lambda p: Path(str(p).replace("data/evidence", "data/evidence_test_bug7"))
-    )
+    def _fake_path(p: object) -> Path:
+        return Path(str(p).replace("data/evidence", "data/evidence_test_bug7"))
+
+    monkeypatch.setattr("ibvap.core.evidence.Path", _fake_path)
     try:
         manifest = ring.manifest_for("ev_nosnap", snap=None, clip=b"testclipdata")
         assert manifest.clip_path is not None
@@ -61,7 +65,10 @@ def test_bug_11_video_duration_validation_unit_inversion(monkeypatch: pytest.Mon
         def close(self) -> None:
             pass
 
-    monkeypatch.setattr("av.open", lambda *args, **kwargs: FakeContainer())
+    def _fake_av_open(*args: object, **kwargs: object) -> FakeContainer:
+        return FakeContainer()
+
+    monkeypatch.setattr("av.open", _fake_av_open)
     # 20s clip should be valid and NOT raise "Clip exceeds maximum duration"
     # On buggy implementation, 20_000_000 * (1/30) = 666,666s > 600s raises 422!
     probe_quarantined_video(Path("tests/fixtures/test_upload_face.mp4"))
@@ -178,9 +185,10 @@ def test_bug_6_outside_jail_file_endpoint_rejected_by_api(api_client: TestClient
     # Create video file strictly outside jail roots (in user home dir)
     p = Path.home() / f"ibvap_outside_jail_test_{os.getpid()}.mp4"
     resolved = p.resolve()
-    assert not any(resolved.is_relative_to(r) for r in C._file_jail_roots())
+    assert not any(resolved.is_relative_to(r) for r in C._file_jail_roots())  # pyright: ignore[reportPrivateUsage]
 
-    w = cv2.VideoWriter(str(p), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (64, 64))  # pyright: ignore[reportAttributeAccessIssue] # absent from cv2 stubs
+    cv2_mod: Any = cv2
+    w = cv2.VideoWriter(str(p), cv2_mod.VideoWriter_fourcc(*"mp4v"), 10.0, (64, 64))
     w.write(np.zeros((64, 64, 3), np.uint8))
     w.release()
 
@@ -261,7 +269,7 @@ def test_bug_2_spurious_amber_match_does_not_strip_critical_identity_lock(monkey
         model_id = "dummy-detector"
         input_size = 640
 
-        def detect(self, frame: np.ndarray, frame_id: int = 0) -> list:
+        def detect(self, frame: np.ndarray, frame_id: int = 0) -> list[Any]:
             return [
                 DummyDet(bbox_norm=(0.1, 0.1, 0.3, 0.5), class_name="person", class_id=0, confidence=0.9),
                 DummyDet(bbox_norm=(0.6, 0.1, 0.8, 0.5), class_name="person", class_id=0, confidence=0.85),
@@ -371,8 +379,8 @@ def test_bug_1_camera_disable_stops_worker_and_preserves_disabled_state(api_clie
     cam_id = "test-cam-disable-bug1"
     sm = CameraStateMachine(camera_id=cam_id)
     sm.state = CameraState.STREAMING
-    C._STATE_MACHINES[cam_id] = sm
-    C._CAMERAS[cam_id] = {
+    C._STATE_MACHINES[cam_id] = sm  # pyright: ignore[reportPrivateUsage]
+    C._CAMERAS[cam_id] = {  # pyright: ignore[reportPrivateUsage]
         "id": cam_id,
         "name": "Disable Test Cam",
         "endpoint": "tests/fixtures/test_upload_face.mp4",
@@ -385,9 +393,9 @@ def test_bug_1_camera_disable_stops_worker_and_preserves_disabled_state(api_clie
 
     try:
         # Start worker
-        C._start_camera_worker(cam_id)
-        assert cam_id in C._WORKERS
-        assert C._WORKERS[cam_id][1].is_alive()
+        C._start_camera_worker(cam_id)  # pyright: ignore[reportPrivateUsage]
+        assert cam_id in C._WORKERS  # pyright: ignore[reportPrivateUsage]
+        assert C._WORKERS[cam_id][1].is_alive()  # pyright: ignore[reportPrivateUsage]
 
         # Disable camera via API
         client = api_client
@@ -396,19 +404,19 @@ def test_bug_1_camera_disable_stops_worker_and_preserves_disabled_state(api_clie
         assert resp.json()["observed_state"] == "DISABLED"
 
         # Worker must have been stopped and removed from _WORKERS
-        assert cam_id not in C._WORKERS, "Camera disable leaked worker thread in _WORKERS!"
+        assert cam_id not in C._WORKERS, "Camera disable leaked worker thread in _WORKERS!"  # pyright: ignore[reportPrivateUsage]
 
         # Enable camera via API
         resp2 = client.post(f"/api/v1/cameras/{cam_id}/enable")
         assert resp2.status_code == 200
         assert resp2.json()["observed_state"] == "STREAMING"
         # Worker must have been restarted
-        assert cam_id in C._WORKERS
-        assert C._WORKERS[cam_id][1].is_alive()
+        assert cam_id in C._WORKERS  # pyright: ignore[reportPrivateUsage]
+        assert C._WORKERS[cam_id][1].is_alive()  # pyright: ignore[reportPrivateUsage]
     finally:
-        C._stop_worker(cam_id)
-        C._CAMERAS.pop(cam_id, None)
-        C._STATE_MACHINES.pop(cam_id, None)
+        C._stop_worker(cam_id)  # pyright: ignore[reportPrivateUsage]
+        C._CAMERAS.pop(cam_id, None)  # pyright: ignore[reportPrivateUsage]
+        C._STATE_MACHINES.pop(cam_id, None)  # pyright: ignore[reportPrivateUsage]
 
 
 def test_bug_14_concurrent_reconnect_no_double_spawn(api_client: TestClient) -> None:
@@ -421,8 +429,8 @@ def test_bug_14_concurrent_reconnect_no_double_spawn(api_client: TestClient) -> 
     cam_id = "test-cam-rec-b14"
     sm = CameraStateMachine(camera_id=cam_id)
     sm.state = CameraState.STREAMING
-    C._STATE_MACHINES[cam_id] = sm
-    C._CAMERAS[cam_id] = {
+    C._STATE_MACHINES[cam_id] = sm  # pyright: ignore[reportPrivateUsage]
+    C._CAMERAS[cam_id] = {  # pyright: ignore[reportPrivateUsage]
         "id": cam_id,
         "name": "Reconnect Concurrency Test",
         "endpoint": "tests/fixtures/test_upload_face.mp4",
@@ -434,8 +442,8 @@ def test_bug_14_concurrent_reconnect_no_double_spawn(api_client: TestClient) -> 
     }
 
     client = api_client
-    C._start_camera_worker(cam_id)
-    assert cam_id in C._WORKERS
+    C._start_camera_worker(cam_id)  # pyright: ignore[reportPrivateUsage]
+    assert cam_id in C._WORKERS  # pyright: ignore[reportPrivateUsage]
 
     try:
 
@@ -454,6 +462,6 @@ def test_bug_14_concurrent_reconnect_no_double_spawn(api_client: TestClient) -> 
         active_threads = [t for t in threading.enumerate() if t.name == f"camera-{cam_id[:8]}" and t.is_alive()]
         assert len(active_threads) == 1, f"Expected 1 alive camera worker thread, found {len(active_threads)}"
     finally:
-        C._stop_worker(cam_id)
-        C._CAMERAS.pop(cam_id, None)
-        C._STATE_MACHINES.pop(cam_id, None)
+        C._stop_worker(cam_id)  # pyright: ignore[reportPrivateUsage]
+        C._CAMERAS.pop(cam_id, None)  # pyright: ignore[reportPrivateUsage]
+        C._STATE_MACHINES.pop(cam_id, None)  # pyright: ignore[reportPrivateUsage]

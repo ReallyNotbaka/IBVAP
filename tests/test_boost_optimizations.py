@@ -15,6 +15,8 @@ import asyncio
 import threading
 import time
 from collections import deque
+from pathlib import Path
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -22,23 +24,23 @@ from fastapi.testclient import TestClient
 
 from ibvap.api.app import create_app
 from ibvap.api.routes.cameras import (
-    _STREAM_CLIENT_COUNT,
-    _STREAM_SUBSCRIBERS,
-    _STREAM_SUBSCRIBERS_LOCK,
-    _notify_stream_subscribers,
+    _STREAM_CLIENT_COUNT,  # pyright: ignore[reportPrivateUsage]
+    _STREAM_SUBSCRIBERS,  # pyright: ignore[reportPrivateUsage]
+    _STREAM_SUBSCRIBERS_LOCK,  # pyright: ignore[reportPrivateUsage]
+    _notify_stream_subscribers,  # pyright: ignore[reportPrivateUsage]
 )
 from ibvap.core.anpr import ANPRPipeline
 from ibvap.core.detector import ONNXDetectorProvider
 from ibvap.core.model_manager import ThreadSafeDetectorHandle
 from ibvap.core.pipeline import MiniPipeline
 from ibvap.core.rules import RuleEngine
-from ibvap.core.tracker import CentroidTracker
+from ibvap.core.tracker import CentroidTracker, Track
 from ibvap.core.watchlist import WatchlistEntry, WatchlistStore
 from ibvap.events.outbox import (
-    _DEDUP_EVENT_INDEX,
-    _DEDUP_OUTBOX_INDEX,
-    _EVENTS,
-    _OUTBOX,
+    _DEDUP_EVENT_INDEX,  # pyright: ignore[reportPrivateUsage]
+    _DEDUP_OUTBOX_INDEX,  # pyright: ignore[reportPrivateUsage]
+    _EVENTS,  # pyright: ignore[reportPrivateUsage]
+    _OUTBOX,  # pyright: ignore[reportPrivateUsage]
     clear_all,
     transactional_write,
 )
@@ -112,20 +114,21 @@ def test_gzip_middleware_excludes_multipart():
 def test_detector_canvas_thread_isolation():
     """Adversarial stress test: multiple worker threads must not corrupt each other's letterbox canvas."""
     detector = ONNXDetectorProvider.__new__(ONNXDetectorProvider)
-    detector._local = threading.local()
+    detector._local = threading.local()  # pyright: ignore[reportPrivateUsage]
     # Legacy setup attrs (write-only; current impl sizes via _input_size/_local.canvas).
     detector.model_width = 640  # pyright: ignore[reportAttributeAccessIssue]
     detector.model_height = 640  # pyright: ignore[reportAttributeAccessIssue]
 
-    errors = []
+    errors: list[str] = []
 
-    def worker_task(thread_id: int):
+    def worker_task(thread_id: int) -> None:
         try:
             for _ in range(50):
                 unique_canvas = np.full((640, 640, 3), thread_id, dtype=np.uint8)
-                detector._canvas = unique_canvas
+                detector._canvas = unique_canvas  # pyright: ignore[reportPrivateUsage]
                 time.sleep(0.001)
-                if not np.all(detector._canvas == thread_id):
+                canvas_val = detector._canvas  # pyright: ignore[reportPrivateUsage]
+                if not np.all(canvas_val == thread_id):
                     errors.append(f"Thread {thread_id} canvas corrupted!")
                     break
         except Exception as e:
@@ -215,9 +218,10 @@ def test_pipeline_skips_face_detection_when_no_persons():
     mock_face_det.detect.assert_not_called()
 
 
-def test_track_trajectory_bounding_and_deque():
+def test_track_trajectory_bounding_and_deque() -> None:
     """Verify Track.trajectory uses deque(maxlen=64) and does not grow unbounded under 1000 updates."""
     tracker = CentroidTracker()
+    tracks: list[Track] = []
     for i in range(200):
         tracks, _, _ = tracker.update(
             [{"bbox_norm": (0.1, 0.1, 0.3, 0.5), "class_name": "person", "class_id": 0, "confidence": 0.9}],
@@ -226,12 +230,13 @@ def test_track_trajectory_bounding_and_deque():
 
     assert len(tracks) == 1
     track = tracks[0]
-    assert isinstance(track.trajectory, deque)
-    assert track.trajectory.maxlen == 64
-    assert len(track.trajectory) == 64
+    assert isinstance(track.trajectory, deque)  # pyright: ignore[reportUnknownMemberType]
+    traj = cast("deque[Any]", track.trajectory)  # pyright: ignore[reportUnknownMemberType]
+    assert traj.maxlen == 64
+    assert len(traj) == 64
 
 
-def test_watchlist_store_exemplar_caching():
+def test_watchlist_store_exemplar_caching() -> None:
     """Verify WatchlistEntry caches exemplar matrix and invalidates properly on modification."""
     from ibvap.core.watchlist import ThreatLevel
 
@@ -241,17 +246,17 @@ def test_watchlist_store_exemplar_caching():
 
     entry = WatchlistEntry(id="suspect_1", name="Test Suspect", threat_level=ThreatLevel.CRITICAL, gallery=[emb1])
     mat1 = entry.matrix
-    assert entry._cached_matrix is not None
+    assert entry._cached_matrix is not None  # pyright: ignore[reportPrivateUsage]
     # Re-reading property should return identical cached array object
     assert entry.matrix is mat1
 
     # Invalidation
     entry.gallery.append(emb2)
     entry.invalidate_cache()
-    assert entry._cached_matrix is None
+    assert entry._cached_matrix is None  # pyright: ignore[reportPrivateUsage]
     mat2 = entry.matrix
     assert mat2.shape == (2, 128)
-    assert entry._cached_matrix is not None
+    assert entry._cached_matrix is not None  # pyright: ignore[reportPrivateUsage]
 
 
 # ==============================================================================
@@ -296,20 +301,20 @@ def test_rule_engine_and_pipeline_track_pruning():
     zone = {"id": "z1", "name": "zone1", "polygon": [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]}
     engine = RuleEngine(zones=[zone])
     engine.check_zones(track_id=99, footpoint=(0.5, 0.5), timestamp=10.0)
-    assert 99 in engine._loiter_state
+    assert 99 in engine._loiter_state  # pyright: ignore[reportPrivateUsage]
 
     engine.prune_track(99)
-    assert 99 not in engine._loiter_state
+    assert 99 not in engine._loiter_state  # pyright: ignore[reportPrivateUsage]
 
     pipeline = MiniPipeline("cam_prune")
-    pipeline._last_exit_alert_time[("z1", 99)] = 100.0
-    pipeline._last_exit_alert_time[(-1, 99)] = 100.0
+    pipeline._last_exit_alert_time[("z1", 99)] = 100.0  # pyright: ignore[reportPrivateUsage]
+    pipeline._last_exit_alert_time[(-1, 99)] = 100.0  # pyright: ignore[reportPrivateUsage]
     pipeline.alerted_tracks.add(99)
 
     pipeline.prune_track(99)
     assert 99 not in pipeline.alerted_tracks
-    assert ("z1", 99) not in pipeline._last_exit_alert_time
-    assert (-1, 99) not in pipeline._last_exit_alert_time
+    assert ("z1", 99) not in pipeline._last_exit_alert_time  # pyright: ignore[reportPrivateUsage]
+    assert (-1, 99) not in pipeline._last_exit_alert_time  # pyright: ignore[reportPrivateUsage]
 
 
 # ==============================================================================
@@ -469,23 +474,23 @@ def test_pipeline_clears_ghost_faces_when_person_exits():
     pipeline.process_frame(frame)
     # Stale faces must be cleared, zero ghost faces!
     assert len(pipeline.last_faces) == 0
-    assert pipeline._last_face_frame is None
+    assert pipeline._last_face_frame is None  # pyright: ignore[reportPrivateUsage]
 
 
-def test_pipeline_prune_track_cleans_intrusion_alert_timestamps():
+def test_pipeline_prune_track_cleans_intrusion_alert_timestamps() -> None:
     """prune_track must evict entries from both _last_exit_alert_time AND _last_intrusion_alert_time."""
     pipeline = MiniPipeline("cam_prune_full")
-    pipeline._last_exit_alert_time[("z1", 77)] = 100.0
-    pipeline._last_intrusion_alert_time[("z1", 77)] = 100.0
+    pipeline._last_exit_alert_time[("z1", 77)] = 100.0  # pyright: ignore[reportPrivateUsage]
+    pipeline._last_intrusion_alert_time[("z1", 77)] = 100.0  # pyright: ignore[reportPrivateUsage]
     pipeline.alerted_tracks.add(77)
 
     pipeline.prune_track(77)
     assert 77 not in pipeline.alerted_tracks
-    assert ("z1", 77) not in pipeline._last_exit_alert_time
-    assert ("z1", 77) not in pipeline._last_intrusion_alert_time
+    assert ("z1", 77) not in pipeline._last_exit_alert_time  # pyright: ignore[reportPrivateUsage]
+    assert ("z1", 77) not in pipeline._last_intrusion_alert_time  # pyright: ignore[reportPrivateUsage]
 
 
-def test_watchlist_store_rapid_saves_flush_preserves_latest(tmp_path):
+def test_watchlist_store_rapid_saves_flush_preserves_latest(tmp_path: Path) -> None:
     """Rapid successive saves must not prematurely pop future; flush() must wait for latest state."""
     from ibvap.core.watchlist import ThreatLevel
 

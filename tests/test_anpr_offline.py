@@ -207,3 +207,26 @@ def test_staged_local_models_patch_preimported_paddlex_official_models_flag(
     assert reader.recognize(_sharp_plate_crop()) == []
     assert fake_flags.DISABLE_MODEL_SOURCE_CHECK is True  # type: ignore[attr-defined]
     assert fake_official.DISABLE_MODEL_SOURCE_CHECK is True  # type: ignore[attr-defined]
+
+
+def test_online_ocr_disables_slow_model_source_check_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeOnlinePaddle:
+        def __init__(self, **kwargs: object) -> None:
+            captured["env_disable_check"] = os.environ.get("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK")
+            captured.update(kwargs)
+
+        def predict(self, input: object) -> list[dict[str, object]]:
+            del input
+            return []
+
+    fake_mod = types.ModuleType("paddleocr")
+    fake_mod.PaddleOCR = FakeOnlinePaddle  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "paddleocr", fake_mod)
+    monkeypatch.delenv("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", raising=False)
+    monkeypatch.delenv("IBVAP_ANPR_OFFLINE", raising=False)
+
+    reader = OCRReader(ocr_engine=None, device="cpu", models_dir=Path("nonexistent_ocr_dir"), offline=False)
+    assert reader.recognize(_sharp_plate_crop()) == []
+    assert captured["env_disable_check"] == "True"

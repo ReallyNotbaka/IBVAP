@@ -13,9 +13,11 @@ from ibvap.api.app import create_app
 from ibvap.core.dispatcher import (
     SystemSettings,
     get_settings,
+    load_settings,
     save_settings,
 )
 from ibvap.core.evidence import get_evidence_file, save_frame_evidence
+from ibvap.core.ssrf import DEFAULT_ALLOWED_PORTS
 
 
 @pytest.fixture
@@ -121,3 +123,33 @@ def test_system_settings_api(client: TestClient):
 def test_webhook_test_endpoint_invalid_url(client: TestClient):
     resp = client.post("/api/v1/system/webhook/test", json={"url": "not-a-valid-url"})
     assert resp.status_code == 400
+
+
+def test_system_settings_allowed_ports_roundtrip_and_validation(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("ibvap.core.dispatcher.SETTINGS_PATH", tmp_path / "settings.json")
+    save_settings(SystemSettings())
+    try:
+        resp = client.get("/api/v1/system/settings")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["allowed_stream_ports"] == sorted(DEFAULT_ALLOWED_PORTS)
+        assert body["default_allowed_stream_ports"] == sorted(DEFAULT_ALLOWED_PORTS)
+
+        # Allow custom port 4444 while keeping subset (effectively removing others like 4747)
+        update = client.post(
+            "/api/v1/system/settings",
+            json={"allowed_stream_ports": [4444, 80, 443, 80]},
+        )
+        assert update.status_code == 200
+        assert update.json()["settings"]["allowed_stream_ports"] == [80, 443, 4444]
+
+        reloaded = load_settings()
+        assert reloaded.allowed_stream_ports == [80, 443, 4444]
+
+        for bad_ports in ([0], [65536]):
+            bad_resp = client.post("/api/v1/system/settings", json={"allowed_stream_ports": bad_ports})
+            assert bad_resp.status_code == 422
+    finally:
+        save_settings(SystemSettings())

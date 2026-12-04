@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -26,6 +26,8 @@ from ibvap.core.watchlist import (
     WatchlistStore,
     get_watchlist_store,
 )
+
+approx = cast("Any", pytest.approx)  # pyright: ignore[reportUnknownMemberType]
 
 
 def _make_unit_vector(seed: int, dim: int = 128) -> np.ndarray:
@@ -61,7 +63,7 @@ class TestCriticalTargetTrackLocking:
         assert track.identity["name"] == "Vikram Singh"
         assert track.identity["threat_level"] == "CRITICAL"
         assert track.identity["locked"] is True
-        assert track.identity["score"] == pytest.approx(0.88)
+        assert track.identity["score"] == approx(0.88)
 
     def test_standard_target_requires_two_matches_to_lock(self) -> None:
         """Non-critical targets get tentative identity on 1st match and lock on 2nd match."""
@@ -98,7 +100,7 @@ class TestCriticalTargetTrackLocking:
         assert locked_2 is True
         assert track.identity_locked is True
         assert track.identity["locked"] is True
-        assert track.identity["score"] == pytest.approx(0.75)
+        assert track.identity["score"] == approx(0.75)
 
     def test_critical_target_persists_through_occlusion_and_head_turns(self) -> None:
         """Once locked, a critical target's identity and red box latch must endure across frames without faces."""
@@ -160,6 +162,7 @@ class TestCriticalTargetTrackLocking:
             threat_level=ThreatLevel.CRITICAL,
         )
         assert track.identity_locked is True
+        assert track.identity is not None
         assert track.identity["name"] == "Vikram Singh"
 
         # Subsequent ambiguous AMBER match for another enrolled subject
@@ -173,6 +176,7 @@ class TestCriticalTargetTrackLocking:
 
         # Critical identity must remain completely uncorrupted
         assert track.identity_locked is True
+        assert track.identity is not None
         assert track.identity["entry_id"] == "target-crit-001"
         assert track.identity["name"] == "Vikram Singh"
         assert track.identity["threat_level"] == "CRITICAL"
@@ -204,6 +208,7 @@ class TestCriticalTargetTrackLocking:
             threat_level=ThreatLevel.HIGH,
         )
 
+        assert track.identity is not None
         assert track.identity["name"] == "Vikram Singh"
         assert track.identity["threat_level"] == "CRITICAL"
 
@@ -224,7 +229,8 @@ class TestCriticalTargetTrackLocking:
             tier="RED",
             threat_level=ThreatLevel.CRITICAL,
         )
-        assert track.identity["score"] == pytest.approx(0.85)
+        assert track.identity is not None
+        assert track.identity["score"] == approx(0.85)
 
         track.record_biometric_match(
             entry_id="target-crit-001",
@@ -233,7 +239,8 @@ class TestCriticalTargetTrackLocking:
             tier="RED",
             threat_level=ThreatLevel.CRITICAL,
         )
-        assert track.identity["score"] == pytest.approx(0.96)
+        assert track.identity is not None
+        assert track.identity["score"] == approx(0.96)
 
     def test_person_track_with_identity_protected_from_cross_class_degradation(self) -> None:
         """If a track is identified as a person, overlapping detections must not reclassify it as a vehicle."""
@@ -306,7 +313,7 @@ class TestWatchlistStoreRobustness:
 
 
 class MockPersonDetector:
-    def __init__(self, bbox_norm=(0.3, 0.2, 0.6, 0.85)) -> None:
+    def __init__(self, bbox_norm: tuple[float, float, float, float] = (0.3, 0.2, 0.6, 0.85)) -> None:
         self.model_id = "yolo26n-mock"
         self.runtime = "mock"
         self.input_size = 640
@@ -326,7 +333,7 @@ class MockPersonDetector:
 
 
 class MockFaceDetector:
-    def __init__(self, face_bbox_norm=(0.4, 0.22, 0.5, 0.35)) -> None:
+    def __init__(self, face_bbox_norm: tuple[float, float, float, float] = (0.4, 0.22, 0.5, 0.35)) -> None:
         self.face_bbox_norm = face_bbox_norm
 
     def detect(self, frame: np.ndarray) -> list[FaceDetection]:
@@ -359,7 +366,7 @@ class TestCriticalTargetPipelineIntegration:
         # 1. Setup Watchlist Store with an enrolled CRITICAL target
         store = get_watchlist_store()
         store.storage_path = tmp_path / "watchlist.json"
-        store._entries.clear()
+        store._entries.clear()  # pyright: ignore[reportPrivateUsage]
 
         target_vector = _make_unit_vector(42)
         critical_entry = WatchlistEntry(
@@ -422,7 +429,7 @@ class TestObservationsAPIWithCriticalTarget:
         from starlette.testclient import TestClient
 
         from ibvap.api.app import create_app
-        from ibvap.api.routes.cameras import _CAMERAS, _OBSERVATIONS
+        from ibvap.api.routes.cameras import _CAMERAS, _OBSERVATIONS  # pyright: ignore[reportPrivateUsage]
 
         app = create_app()
         cam_id = "test-cam-crit-api"
@@ -484,7 +491,7 @@ class TestCriticalTargetPrecedenceInPipeline:
         """A locked non-critical track must be overridable by a subsequent CRITICAL target detection."""
         store = get_watchlist_store()
         store.storage_path = tmp_path / "watchlist.json"
-        store._entries.clear()
+        store._entries.clear()  # pyright: ignore[reportPrivateUsage]
 
         std_vector = _make_unit_vector(101)
         crit_vector = _make_unit_vector(202)
@@ -538,6 +545,7 @@ class TestCriticalTargetPrecedenceInPipeline:
         pipeline.process_frame(frame)
         trk = pipeline.last_tracks[0]
         assert trk.identity_locked is True
+        assert trk.identity is not None
         assert trk.identity["name"] == "Standard Subject"
         assert trk.identity["threat_level"] == "HIGH"
 
@@ -548,6 +556,7 @@ class TestCriticalTargetPrecedenceInPipeline:
         pipeline.frame_idx = 15
         pipeline.process_frame(frame)
         trk = pipeline.last_tracks[0]
+        assert trk.identity is not None
         assert trk.identity["name"] == "Standard Subject"
 
         # Frame 38: Cadence window (>= 30 frames since last bio at frame 7) expires!
@@ -556,5 +565,6 @@ class TestCriticalTargetPrecedenceInPipeline:
         pipeline.process_frame(frame)
         trk = pipeline.last_tracks[0]
         assert trk.identity_locked is True
+        assert trk.identity is not None
         assert trk.identity["name"] == "Critical Operative"
         assert trk.identity["threat_level"] == "CRITICAL"

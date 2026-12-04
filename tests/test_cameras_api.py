@@ -9,9 +9,9 @@ from ibvap.core import probe as probe_module
 
 
 def test_ip_webcam_uses_mjpeg_demuxer(monkeypatch: Any) -> None:
-    calls = []
+    calls: list[tuple[Any, dict[str, Any]]] = []
 
-    def fake_open(url: Any, **kwargs: Any):
+    def fake_open(url: Any, **kwargs: Any) -> Any:
         calls.append((url, kwargs))
         raise RuntimeError("stop after inspecting options")
 
@@ -283,9 +283,9 @@ def test_create_rejects_private_endpoint_without_allowlist(api_client: TestClien
 
 
 def test_droidcam_port_4747_uses_mjpeg_demuxer(monkeypatch: Any) -> None:
-    calls = []
+    calls: list[tuple[Any, dict[str, Any]]] = []
 
-    def fake_open(url: Any, **kwargs: Any):
+    def fake_open(url: Any, **kwargs: Any) -> Any:
         calls.append((url, kwargs))
         raise RuntimeError("stop after inspecting options")
 
@@ -333,9 +333,9 @@ def test_probe_uses_supplied_credentials(monkeypatch: Any) -> None:
 
     from ibvap.core.ssrf import SSRFPolicy
 
-    calls = []
+    calls: list[Any] = []
 
-    def fake_open(url: Any, **kwargs: Any):
+    def fake_open(url: Any, **kwargs: Any) -> Any:
         calls.append(url)
         raise RuntimeError("stop after inspecting url")
 
@@ -393,13 +393,13 @@ def test_playback_stop_cleans_worker_state(api_client: TestClient) -> None:
     c = api_client
     cam_id = _create_file_camera(c, "Stop camera")
     try:
-        assert wait_until(lambda: C._FRAME_VERSIONS.get(cam_id, 0) >= 1, timeout_s=8.0)
+        assert wait_until(lambda: C._FRAME_VERSIONS.get(cam_id, 0) >= 1, timeout_s=8.0)  # pyright: ignore[reportPrivateUsage]
         assert c.post(f"/api/v1/cameras/{cam_id}/playback/stop").status_code == 200
-        assert cam_id not in C._WORKERS
-        assert cam_id not in C._ACTIVE_PIPELINES
-        assert cam_id not in C._CAMERAS
+        assert cam_id not in C._WORKERS  # pyright: ignore[reportPrivateUsage]
+        assert cam_id not in C._ACTIVE_PIPELINES  # pyright: ignore[reportPrivateUsage]
+        assert cam_id not in C._CAMERAS  # pyright: ignore[reportPrivateUsage]
     finally:
-        if cam_id in C._CAMERAS:
+        if cam_id in C._CAMERAS:  # pyright: ignore[reportPrivateUsage]
             c.delete(f"/api/v1/cameras/{cam_id}")
 
 
@@ -411,14 +411,14 @@ def test_reconnect_replaces_dead_worker(api_client: TestClient) -> None:
     c = api_client
     cam_id = _create_file_camera(c, "Reconnect camera")
     try:
-        assert wait_until(lambda: C._FRAME_VERSIONS.get(cam_id, 0) >= 1, timeout_s=8.0)
-        old_thread = C._WORKERS[cam_id][1]
+        assert wait_until(lambda: C._FRAME_VERSIONS.get(cam_id, 0) >= 1, timeout_s=8.0)  # pyright: ignore[reportPrivateUsage]
+        old_thread = C._WORKERS[cam_id][1]  # pyright: ignore[reportPrivateUsage]
         assert c.post(f"/api/v1/cameras/{cam_id}/reconnect").status_code == 200
         assert not old_thread.is_alive()
-        assert C._WORKERS[cam_id][1] is not old_thread
-        assert wait_until(lambda: C._FRAME_VERSIONS.get(cam_id, 0) >= 1, timeout_s=8.0)
+        assert C._WORKERS[cam_id][1] is not old_thread  # pyright: ignore[reportPrivateUsage]
+        assert wait_until(lambda: C._FRAME_VERSIONS.get(cam_id, 0) >= 1, timeout_s=8.0)  # pyright: ignore[reportPrivateUsage]
     finally:
-        if cam_id in C._CAMERAS:
+        if cam_id in C._CAMERAS:  # pyright: ignore[reportPrivateUsage]
             c.delete(f"/api/v1/cameras/{cam_id}")
 
 
@@ -427,14 +427,14 @@ def test_release_pipeline_only_pops_own() -> None:
     from ibvap.api.routes import cameras as C
 
     sentinel: Any = object()
-    C._ACTIVE_PIPELINES["cid-x"] = sentinel
+    C._ACTIVE_PIPELINES["cid-x"] = sentinel  # pyright: ignore[reportPrivateUsage]
     try:
-        C._release_pipeline("cid-x", object())
-        assert C._ACTIVE_PIPELINES["cid-x"] is sentinel
-        C._release_pipeline("cid-x", sentinel)
-        assert "cid-x" not in C._ACTIVE_PIPELINES
+        C._release_pipeline("cid-x", object())  # pyright: ignore[reportPrivateUsage]
+        assert C._ACTIVE_PIPELINES["cid-x"] is sentinel  # pyright: ignore[reportPrivateUsage]
+        C._release_pipeline("cid-x", sentinel)  # pyright: ignore[reportPrivateUsage]
+        assert "cid-x" not in C._ACTIVE_PIPELINES  # pyright: ignore[reportPrivateUsage]
     finally:
-        C._ACTIVE_PIPELINES.pop("cid-x", None)
+        C._ACTIVE_PIPELINES.pop("cid-x", None)  # pyright: ignore[reportPrivateUsage]
 
 
 def test_stop_worker_joins_thread() -> None:
@@ -446,12 +446,12 @@ def test_stop_worker_joins_thread() -> None:
     never = threading.Event()
     stuck = threading.Thread(target=never.wait, daemon=True)
     stuck.start()
-    C._WORKERS["cid-stuck"] = (threading.Event(), stuck)
+    C._WORKERS["cid-stuck"] = (threading.Event(), stuck)  # pyright: ignore[reportPrivateUsage]
     try:
-        assert C._stop_worker("cid-stuck", timeout=0.2) is False
-        assert "cid-stuck" not in C._WORKERS
+        assert C._stop_worker("cid-stuck", timeout=0.2) is False  # pyright: ignore[reportPrivateUsage]
+        assert "cid-stuck" not in C._WORKERS  # pyright: ignore[reportPrivateUsage]
     finally:
-        C._WORKERS.pop("cid-stuck", None)
+        C._WORKERS.pop("cid-stuck", None)  # pyright: ignore[reportPrivateUsage]
         never.set()
 
     done = threading.Event()
@@ -459,16 +459,16 @@ def test_stop_worker_joins_thread() -> None:
     quick = threading.Thread(target=lambda: done.wait(0.01), daemon=True)
     quick.start()
     quick.join(timeout=2.0)
-    C._WORKERS["cid-quick"] = (threading.Event(), quick)
+    C._WORKERS["cid-quick"] = (threading.Event(), quick)  # pyright: ignore[reportPrivateUsage]
     try:
-        assert C._stop_worker("cid-quick", timeout=2.0) is True
+        assert C._stop_worker("cid-quick", timeout=2.0) is True  # pyright: ignore[reportPrivateUsage]
     finally:
-        C._WORKERS.pop("cid-quick", None)
+        C._WORKERS.pop("cid-quick", None)  # pyright: ignore[reportPrivateUsage]
 
 
 def test_network_stream_with_video_extension_not_treated_as_file(api_client: TestClient) -> None:
     """Network streams (RTSP/HTTP) ending in .mp4/.mkv must not be misclassified as local files."""
-    from ibvap.api.routes.cameras import _is_file_endpoint
+    from ibvap.api.routes.cameras import _is_file_endpoint  # pyright: ignore[reportPrivateUsage]
 
     assert not _is_file_endpoint("rtsp://192.168.1.50:554/live.mp4", "rtsp")
     assert not _is_file_endpoint("rtsp://192.168.1.50:554/live.mp4", None)
@@ -487,7 +487,7 @@ def test_network_stream_with_video_extension_not_treated_as_file(api_client: Tes
 
 def test_clean_file_path_edge_cases() -> None:
     """_clean_file_path handles various quote, space, and file URI permutations."""
-    from ibvap.api.routes.cameras import _clean_file_path
+    from ibvap.api.routes.cameras import _clean_file_path  # pyright: ignore[reportPrivateUsage]
 
     assert _clean_file_path('  " C:\\video.mp4 "  ') == "C:\\video.mp4"
     assert _clean_file_path("file:///C:/video.mp4") == "C:/video.mp4"
@@ -585,3 +585,215 @@ def test_unsaved_test_reports_auth_failed_on_401(api_client: TestClient, monkeyp
     auth_stages = [s for s in data["stages"] if s["name"] == "Authenticating"]
     assert auth_stages, "No Authenticating stage found"
     assert auth_stages[-1]["status"] == "failed"
+
+
+def test_dynamic_port_allowlist_and_deduped_stages(
+    api_client: TestClient, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ibvap.api.routes import cameras as cameras_mod
+    from ibvap.core import probe as probe_mod
+    from ibvap.core.dispatcher import SystemSettings, save_settings
+
+    monkeypatch.setattr("ibvap.core.dispatcher.SETTINGS_PATH", tmp_path / "settings.json")
+    save_settings(SystemSettings())
+    monkeypatch.setenv("IBVAP_MEDIA__SITE_CIDR_ALLOWLIST", '["192.0.0.0/24"]')
+
+    try:
+        # 1. Port 4444 is blocked initially AND 'Validating address' appears once (updated in place)
+        blocked_resp = api_client.post(
+            "/api/v1/cameras/test",
+            json={"endpoint": "https://192.0.0.8:4444/video/mjpeg", "protocol": "https"},
+        )
+        assert blocked_resp.status_code == 200
+        blocked_body = blocked_resp.json()
+        assert blocked_body["result"] == "blocked"
+        assert blocked_body["reason_code"] == "blocked_port"
+        assert "4444" in blocked_body["safe_message"]
+        stage_names = [s["name"] for s in blocked_body["stages"]]
+        assert stage_names == ["Validating address"]
+        assert blocked_body["stages"][0]["status"] == "failed"
+
+        # 2. Allow port 4444 via system settings, and retry probe -> succeeds
+        settings_resp = api_client.post(
+            "/api/v1/system/settings",
+            json={"allowed_stream_ports": [*SystemSettings().allowed_stream_ports, 4444]},
+        )
+        assert settings_resp.status_code == 200
+
+        def fake_probe(*args: Any, **kwargs: Any) -> tuple[probe_mod.ProbeResult, list[probe_mod.FrameProbe]]:
+            return (
+                probe_mod.ProbeResult(
+                    codec="mjpeg",
+                    width=1280,
+                    height=720,
+                    pix_fmt="yuvj420p",
+                    fps=30.0,
+                    time_base_num=1,
+                    time_base_den=30,
+                    has_audio=False,
+                    duration_seconds=None,
+                    is_valid=True,
+                    warnings=[],
+                ),
+                [],
+            )
+
+        monkeypatch.setattr(cameras_mod, "probe_url", fake_probe)
+
+        ok_resp = api_client.post(
+            "/api/v1/cameras/test",
+            json={"endpoint": "https://192.0.0.8:4444/video/mjpeg", "protocol": "https"},
+        )
+        assert ok_resp.status_code == 200
+        assert ok_resp.json()["result"] == "ok"
+
+        # 3. Removing a port (4747) blocks camera creation on that port even on allowed LAN CIDR
+        remove_resp = api_client.post(
+            "/api/v1/system/settings",
+            json={"allowed_stream_ports": [80, 443, 4444]},
+        )
+        assert remove_resp.status_code == 200
+
+        create_blocked = api_client.post(
+            "/api/v1/cameras",
+            json={
+                "name": "Removed Port Cam",
+                "site_id": "00000000-0000-4000-8000-000000000001",
+                "source_type": "smartphone_ip_webcam",
+                "endpoint": "http://192.0.0.8:4747/video",
+                "protocol": "http",
+            },
+        )
+        assert create_blocked.status_code == 400
+    finally:
+        save_settings(SystemSettings())
+
+
+def test_ip_webcam_mjpeg_subpath_detection(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ipaddress
+
+    from ibvap.core.ssrf import SSRFPolicy
+
+    calls: list[tuple[Any, dict[str, Any]]] = []
+
+    def fake_open(url: Any, **kwargs: Any) -> Any:
+        calls.append((url, kwargs))
+        raise RuntimeError("stop after inspecting options")
+
+    monkeypatch.setattr(probe_module.av, "open", fake_open)
+    policy = SSRFPolicy(
+        allowed_schemes=frozenset({"http", "https", "rtsp", "rtsps"}),
+        allowed_hosts=None,
+        allowed_ports=frozenset({4444, 8554}),
+        site_cidr_allowlist=(ipaddress.ip_network("192.0.0.0/24"),),
+    )
+
+    with pytest.raises(probe_module.ProbeError):
+        probe_module.probe_url("https://192.0.0.8:4444/video/mjpeg", timeout=1, policy=policy)
+    with pytest.raises(probe_module.ProbeError):
+        probe_module.probe_url("rtsps://192.0.0.8:8554/video/mjpeg", timeout=1, policy=policy)
+
+    assert len(calls) == 2
+    assert calls[0][1].get("format") == "mpjpeg"
+    assert "format" not in calls[1][1]
+    assert probe_module.normalize_mjpeg_url("https://192.0.0.8:8000") == "https://192.0.0.8:8000/video"
+    assert probe_module.normalize_mjpeg_url("rtsps://192.0.0.8:8000") == "rtsps://192.0.0.8:8000"
+
+
+def test_disable_camera_is_idempotent_clears_observations_and_reconnect_reconnecting(
+    api_client: TestClient,
+) -> None:
+    from ibvap.services import stream_worker
+
+    resp = api_client.post(
+        "/api/v1/cameras",
+        json={
+            "name": "Stop Edge Cam",
+            "site_id": "00000000-0000-4000-8000-000000000002",
+            "source_type": "smartphone_ip_webcam",
+            "endpoint": "synthetic://edge-stop",
+            "protocol": "http",
+        },
+    )
+    cam_id = resp.json()["id"]
+
+    stream_worker._OBSERVATIONS[cam_id] = {  # pyright: ignore[reportPrivateUsage]
+        "detections": [{"class_name": "person", "confidence": 0.9, "bbox_norm": [0.1, 0.1, 0.3, 0.5]}],
+        "tracks": [{"track_id": 144, "class_name": "person", "confidence": 0.9, "bbox_norm": [0.1, 0.1, 0.3, 0.5]}],
+        "faces": [],
+    }
+    stream_worker._FRAMES[cam_id] = b"\xff\xd8dummy\xff\xd9"  # pyright: ignore[reportPrivateUsage]
+
+    # First and second disable must both succeed (idempotent 200, never 500 Unexpected error)
+    d1 = api_client.post(f"/api/v1/cameras/{cam_id}/disable")
+    assert d1.status_code == 200
+    assert d1.json()["observed_state"] == "DISABLED"
+
+    d2 = api_client.post(f"/api/v1/cameras/{cam_id}/disable")
+    assert d2.status_code == 200
+    assert d2.json()["observed_state"] == "DISABLED"
+
+    obs = api_client.get(f"/api/v1/cameras/{cam_id}/observations")
+    assert obs.status_code == 200
+    assert obs.json()["tracks"] == []
+    assert obs.json()["detections"] == []
+    assert cam_id not in stream_worker._FRAMES  # pyright: ignore[reportPrivateUsage]
+
+    en = api_client.post(f"/api/v1/cameras/{cam_id}/enable")
+    assert en.status_code == 200
+    assert en.json()["observed_state"] == "STREAMING"
+
+    # Reconnecting even if already in RECONNECTING state must transition cleanly
+    sm = stream_worker.STATE_MACHINES[cam_id]
+    from ibvap.core.camera_state import CameraState
+
+    sm.transition(CameraState.RECONNECTING, reason="drop", safe_message="Reconnecting")
+    rec = api_client.post(f"/api/v1/cameras/{cam_id}/reconnect")
+    assert rec.status_code == 200
+    assert rec.json()["observed_state"] == "STREAMING"
+
+    api_client.delete(f"/api/v1/cameras/{cam_id}")
+
+
+def test_incremental_mjpeg_buffer_extraction_matches_single_pass() -> None:
+    from ibvap.core.stream_diagnostics import _extract_jpegs_from_buffer  # pyright: ignore[reportPrivateUsage]
+
+    jpg1 = b"\xff\xd8" + (b"\x11" * 200) + b"\xff\xd9"
+    jpg2 = b"\xff\xd8" + (b"\x22" * 350) + b"\xff\xd9"
+    stream = b"--frame\r\n" + jpg1 + b"\r\n--frame\r\n" + jpg2 + b"\r\n"
+
+    buf_single = bytearray(stream)
+    expected = _extract_jpegs_from_buffer(buf_single)
+
+    buf_inc = bytearray()
+    scan_state = [2]
+    got: list[bytes] = []
+    for i in range(0, len(stream), 37):
+        buf_inc.extend(stream[i : i + 37])
+        got.extend(_extract_jpegs_from_buffer(buf_inc, scan_state))
+
+    assert got == expected == [jpg1, jpg2]
+
+
+def test_jpeg_width_and_per_future_ocr_timeout_budget() -> None:
+    from concurrent.futures import Future
+
+    import cv2
+    import numpy as np
+
+    from ibvap.services.stream_worker import _drain_ocr_futures, _jpeg_width  # pyright: ignore[reportPrivateUsage]
+
+    img = np.zeros((720, 1280, 3), dtype=np.uint8)
+    ok, enc = cv2.imencode(".jpg", img)
+    assert ok
+    assert _jpeg_width(enc.tobytes()) == 1280
+    assert _jpeg_width(b"not-a-jpeg") == 0
+
+    slow_cold: Future[object] = Future()
+    slow_cold._ocr_submitted_mono = 100.0  # type: ignore[attr-defined]
+    slow_cold._ocr_timeout_s = 15.0  # type: ignore[attr-defined]
+    pending: list[Future[object]] = [slow_cold]
+    res, timeouts = _drain_ocr_futures(pending, timeout=5.0, now=106.0)
+    assert res == []
+    assert timeouts == 0
+    assert len(pending) == 1

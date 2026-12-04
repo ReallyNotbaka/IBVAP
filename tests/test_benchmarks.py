@@ -32,9 +32,9 @@ def test_system_info_detection() -> None:
 
 
 def test_benchmark_onnx_detector_cpu() -> None:
-    res = benchmark_onnx_detector(model_path="models/yolo26n.onnx", runs=3, provider="CPUExecutionProvider")
+    res = benchmark_onnx_detector(model_path="models/yolo26m.onnx", runs=3, provider="CPUExecutionProvider")
     assert isinstance(res, dict)
-    assert res["model"] == "models/yolo26n.onnx"
+    assert res["model"] == "models/yolo26m.onnx"
     assert res["provider"] == "CPUExecutionProvider"
     assert res["runs"] == 3
     assert res["mean_ms"] > 0.0
@@ -49,7 +49,7 @@ def test_benchmark_onnx_detector_dml() -> None:
     """Requires a GPU execution provider; skips on CPU-only hosts."""
     info = get_system_info()
     if "DmlExecutionProvider" in info["ort_providers"]:
-        res = benchmark_onnx_detector(model_path="models/yolo26n.onnx", runs=3, provider="DmlExecutionProvider")
+        res = benchmark_onnx_detector(model_path="models/yolo26m.onnx", runs=3, provider="DmlExecutionProvider")
         assert isinstance(res, dict)
         assert res["provider"] == "DmlExecutionProvider"
         assert res["mean_ms"] > 0.0

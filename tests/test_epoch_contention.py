@@ -13,8 +13,10 @@ import threading
 import time
 from concurrent.futures import Future
 from pathlib import Path
+from typing import Any
 
 import numpy as np
+import pytest
 
 from ibvap.core.pipeline import MiniPipeline
 from ibvap.core.watchlist import TargetType, WatchlistEntry, WatchlistStore
@@ -107,10 +109,10 @@ def test_watchlist_reads_are_detached_copies(tmp_path: Path) -> None:
 
 def test_unstamped_future_stamped_then_reaped() -> None:
     """Hand-built (unstamped) futures are stamped on first sight, then age."""
-    from ibvap.services.stream_worker import _drain_ocr_futures
+    from ibvap.services.stream_worker import _drain_ocr_futures  # pyright: ignore[reportPrivateUsage]
 
-    bare: Future = Future()  # never completes, no submit stamp
-    pending: list = [bare]
+    bare: Future[Any] = Future()  # never completes, no submit stamp
+    pending: list[Future[Any]] = [bare]
 
     results, timeouts = _drain_ocr_futures(pending, now=1000.0)
     assert results == [] and timeouts == 0
@@ -130,13 +132,13 @@ def test_evidence_evict_counters_are_per_directory(tmp_path: Path) -> None:
     dir_a = tmp_path / "a"
     dir_b = tmp_path / "b"
     frame = np.full((64, 64, 3), 128, dtype=np.uint8)
-    for i in range(ev._EVIDENCE_EVICT_EVERY_N):
-        ev._evidence_worker_job(f"a-{i}", frame, [0.2, 0.2, 0.8, 0.8], str(dir_a))
-    assert ev._evidence_saves_since_evict.get(str(dir_a)) == 0, "dir A evicted on its own Nth save"
-    assert str(dir_b) not in ev._evidence_saves_since_evict
-    ev._evidence_worker_job("b-0", frame, [0.2, 0.2, 0.8, 0.8], str(dir_b))
-    assert ev._evidence_saves_since_evict.get(str(dir_b)) == 1
-    assert ev._evidence_saves_since_evict.get(str(dir_a)) == 0
+    for i in range(ev._EVIDENCE_EVICT_EVERY_N):  # pyright: ignore[reportPrivateUsage]
+        ev._evidence_worker_job(f"a-{i}", frame, [0.2, 0.2, 0.8, 0.8], str(dir_a))  # pyright: ignore[reportPrivateUsage]
+    assert ev._evidence_saves_since_evict.get(str(dir_a)) == 0, "dir A evicted on its own Nth save"  # pyright: ignore[reportPrivateUsage]
+    assert str(dir_b) not in ev._evidence_saves_since_evict  # pyright: ignore[reportPrivateUsage]
+    ev._evidence_worker_job("b-0", frame, [0.2, 0.2, 0.8, 0.8], str(dir_b))  # pyright: ignore[reportPrivateUsage]
+    assert ev._evidence_saves_since_evict.get(str(dir_b)) == 1  # pyright: ignore[reportPrivateUsage]
+    assert ev._evidence_saves_since_evict.get(str(dir_a)) == 0  # pyright: ignore[reportPrivateUsage]
 
 
 def test_epoch_bump_clears_latch() -> None:
@@ -150,7 +152,7 @@ def test_epoch_bump_clears_latch() -> None:
         model_id = "stub"
         runtime = "cpu"
 
-        def detect(self, frame: np.ndarray, frame_id: int) -> list:
+        def detect(self, frame: np.ndarray, frame_id: int) -> list[Any]:
             return [
                 Detection(
                     class_id=0,
@@ -183,7 +185,7 @@ def test_epoch_bump_clears_latch() -> None:
 
 def test_policy_allowlist_override_isolates_sites() -> None:
     """A non-None per-request allowlist replaces global settings (override)."""
-    from ibvap.services.stream_worker import _policy_from_request
+    from ibvap.services.stream_worker import _policy_from_request  # pyright: ignore[reportPrivateUsage]
 
     policy = _policy_from_request(["10.9.0.0/16"])
     assert [str(n) for n in policy.site_cidr_allowlist] == ["10.9.0.0/16"]
@@ -194,7 +196,7 @@ def test_policy_allowlist_override_isolates_sites() -> None:
 
 
 def test_shared_detector_handle_singleton_under_threads(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Concurrent first-use must yield one shared handle (double-checked lock)."""
     import ibvap.core.model_manager as mm
@@ -203,20 +205,20 @@ def test_shared_detector_handle_singleton_under_threads(
         model_id = "slow"
         runtime = "cpu"
 
-        def __init__(self, *args, **kwargs) -> None:
+        def __init__(self, *args: object, **kwargs: object) -> None:
             time.sleep(0.2)
 
-        def detect(self, frame, frame_id: int = 0):  # pragma: no cover
+        def detect(self, frame: np.ndarray, frame_id: int = 0) -> list[Any]:  # pragma: no cover
             return []
 
     monkeypatch.setattr(mm, "MockPersonDetector", _SlowDet)
     monkeypatch.setattr(mm, "ONNXDetectorProvider", _SlowDet)
-    mm._GLOBAL_DETECTOR_HANDLE = None
+    mm._GLOBAL_DETECTOR_HANDLE = None  # pyright: ignore[reportPrivateUsage]
     try:
         n_threads = 8
         barrier = threading.Barrier(n_threads)
-        handles: list = []
-        errors: list = []
+        handles: list[Any] = []
+        errors: list[Exception] = []
 
         def grab() -> None:
             try:
@@ -234,7 +236,7 @@ def test_shared_detector_handle_singleton_under_threads(
         assert len(handles) == n_threads
         assert len({id(h) for h in handles}) == 1
     finally:
-        mm._GLOBAL_DETECTOR_HANDLE = None
+        mm._GLOBAL_DETECTOR_HANDLE = None  # pyright: ignore[reportPrivateUsage]
 
 
 def test_ocr_predict_lock_exists() -> None:
@@ -250,7 +252,7 @@ def test_ocr_predict_lock_exists() -> None:
 
 def test_epoch_resync_purges_worker_ocr_state() -> None:
     """Epoch bump helper must reset pipeline latch AND drop old-epoch OCR state."""
-    from ibvap.services.stream_worker import _resync_epoch_if_bumped
+    from ibvap.services.stream_worker import _resync_epoch_if_bumped  # pyright: ignore[reportPrivateUsage]
 
     pipe = MiniPipeline(
         camera_id="cam-epoch-purge",
@@ -259,11 +261,11 @@ def test_epoch_resync_purges_worker_ocr_state() -> None:
         enable_face=False,
     )
     pipe.alerted_tracks.add(7)
-    stale = Future()  # unfinished: belongs to the old epoch
+    stale: Future[Any] = Future()  # unfinished: belongs to the old epoch
     track_plates = {7: "KA01AB1234"}
     ocr_last_submitted = {7: time.monotonic()}
-    pending_ocr: list = [stale]
-    plate_cache: dict = {
+    pending_ocr: list[Future[Any]] = [stale]
+    plate_cache: dict[str, Any] = {
         "detections": [{"text": "KA01AB1234"}],
         "plates": [{"text": "KA01AB1234"}],
         "at_mono": 1234.0,
@@ -312,7 +314,7 @@ def test_epoch_resync_polled_before_drain_and_infer() -> None:
 
     from ibvap.services import stream_worker as sw
 
-    src = inspect.getsource(sw._camera_worker)
+    src = inspect.getsource(sw._camera_worker)  # pyright: ignore[reportPrivateUsage]
     calls = [m.start() for m in re.finditer(r"_resync_epoch_if_bumped\(", src)]
     # Exactly one call site inside _camera_worker (the def lives at module level).
     assert len(calls) == 1
@@ -323,13 +325,13 @@ def test_epoch_resync_polled_before_drain_and_infer() -> None:
 
 def test_wedged_ocr_unblocks_and_counts() -> None:
     """A never-completing OCR future past max age must reap: cancel+count+drop."""
-    from ibvap.services.stream_worker import _drain_ocr_futures
+    from ibvap.services.stream_worker import _drain_ocr_futures  # pyright: ignore[reportPrivateUsage]
 
-    wedged: Future = Future()  # never completes: wedged worker
+    wedged: Future[Any] = Future()  # never completes: wedged worker
     wedged._ocr_submitted_mono = time.monotonic() - 10.0  # type: ignore[attr-defined]
-    ok: Future = Future()
+    ok: Future[Any] = Future()
     ok.set_result(([{"text": "KA01AB1234"}], {"text": "KA01AB1234", "confidence": 0.9, "track_id": 1}))
-    pending: list = [wedged, ok]
+    pending: list[Future[Any]] = [wedged, ok]
 
     t0 = time.monotonic()
     results, timeouts = _drain_ocr_futures(pending)
@@ -345,11 +347,11 @@ def test_wedged_ocr_unblocks_and_counts() -> None:
 
 def test_young_pending_retained_not_blocking() -> None:
     """Young unfinished futures are retained (not reaped), drain never blocks."""
-    from ibvap.services.stream_worker import _drain_ocr_futures
+    from ibvap.services.stream_worker import _drain_ocr_futures  # pyright: ignore[reportPrivateUsage]
 
-    young: Future = Future()  # unfinished, fresh stamp
+    young: Future[Any] = Future()  # unfinished, fresh stamp
     young._ocr_submitted_mono = time.monotonic()  # type: ignore[attr-defined]
-    pending: list = [young]
+    pending: list[Future[Any]] = [young]
 
     t0 = time.monotonic()
     results, timeouts = _drain_ocr_futures(pending)

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import cv2
 import numpy as np
 import pytest
@@ -138,12 +140,12 @@ def test_history_scoped_per_epoch() -> None:
         pipeline.consensus_for(7, "OLDPLATE1", stream_epoch=1)
     # New epoch: the 10 old votes must neither decide nor linger.
     assert pipeline.consensus_for(7, "NEWPLATE2", stream_epoch=2) == "NEWPLATE2"
-    assert all(k[0] == 2 for k in pipeline._history)
+    assert all(k[0] == 2 for k in pipeline._history)  # pyright: ignore[reportPrivateUsage]
     assert pipeline.consensus_for(7, "NEWPLATE2", stream_epoch=2) == "NEWPLATE2"
 
 
 class _NoBoxDetector:
-    def detect(self, crop: np.ndarray) -> list:
+    def detect(self, crop: np.ndarray) -> list[tuple[float, float, float, float]]:
         return []
 
 
@@ -167,7 +169,7 @@ def test_anpr_warmup_swallows_detector_failure() -> None:
     """A broken detector must not kill worker start."""
 
     class ExplodingDetector:
-        def detect(self, crop: np.ndarray) -> list:
+        def detect(self, crop: np.ndarray) -> list[tuple[float, float, float, float]]:
             raise RuntimeError("detector exploded")
 
     pipeline = ANPRPipeline(detector=ExplodingDetector(), ocr=fake_reader())  # type: ignore[arg-type]
@@ -180,11 +182,11 @@ def test_anpr_warmup_never_touches_paddle(monkeypatch: pytest.MonkeyPatch) -> No
     import types
 
     class Exploding:
-        def __init__(self, **kw) -> None:
+        def __init__(self, **kw: object) -> None:
             raise OSError("no CUDA")
 
-    fake_mod = types.ModuleType("paddleocr")
-    fake_mod.PaddleOCR = Exploding  # type: ignore[attr-defined]
+    fake_mod: Any = types.ModuleType("paddleocr")
+    fake_mod.PaddleOCR = Exploding
     monkeypatch.setitem(sys.modules, "paddleocr", fake_mod)
     pipeline = ANPRPipeline(ocr=OCRReader(ocr_engine=None, device="cpu"))
     assert pipeline.warmup() is None
@@ -200,17 +202,17 @@ def test_paddle_construction_serialized(monkeypatch: pytest.MonkeyPatch) -> None
     state = {"inside": 0, "max_inside": 0}
 
     class SlowCtor:
-        def __init__(self, **kw) -> None:
+        def __init__(self, **kw: object) -> None:
             state["inside"] += 1
             state["max_inside"] = max(state["max_inside"], state["inside"])
             time.sleep(0.05)
             state["inside"] -= 1
 
-        def predict(self, input: object) -> list:
+        def predict(self, input: object) -> list[Any]:
             return []
 
-    fake_mod = types.ModuleType("paddleocr")
-    fake_mod.PaddleOCR = SlowCtor  # type: ignore[attr-defined]
+    fake_mod: Any = types.ModuleType("paddleocr")
+    fake_mod.PaddleOCR = SlowCtor
     monkeypatch.setitem(sys.modules, "paddleocr", fake_mod)
     readers = [OCRReader(ocr_engine=None, device="cpu") for _ in range(3)]
     rng = np.random.default_rng(9)
@@ -234,13 +236,13 @@ def test_anpr_pipeline_empty_and_blank() -> None:
 
 def test_ocr_reader_uses_onnxruntime_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     """OCRReader must configure PaddleOCR with engine='onnxruntime' to avoid missing paddlepaddle crash."""
-    captured_kwargs = {}
+    captured_kwargs: dict[str, Any] = {}
 
     class FakePaddle:
-        def __init__(self, **kwargs) -> None:
+        def __init__(self, **kwargs: object) -> None:
             captured_kwargs.update(kwargs)
 
-        def predict(self, input: object) -> list:
+        def predict(self, input: object) -> list[dict[str, Any]]:
             return [
                 {
                     "rec_texts": ["KA01AB1234"],
@@ -252,8 +254,8 @@ def test_ocr_reader_uses_onnxruntime_engine(monkeypatch: pytest.MonkeyPatch) -> 
     import sys
     import types
 
-    fake_mod = types.ModuleType("paddleocr")
-    fake_mod.PaddleOCR = FakePaddle  # type: ignore[attr-defined]
+    fake_mod: Any = types.ModuleType("paddleocr")
+    fake_mod.PaddleOCR = FakePaddle
     monkeypatch.setitem(sys.modules, "paddleocr", fake_mod)
 
     reader = OCRReader(ocr_engine=None, device="cpu")
@@ -336,7 +338,7 @@ def test_ocr_reader_merges_two_line_stacked_plates(monkeypatch: pytest.MonkeyPat
         def __init__(self, **kwargs: object) -> None:
             del kwargs
 
-        def predict(self, input: object) -> list:
+        def predict(self, input: object) -> list[dict[str, Any]]:
             del input
             return [
                 {

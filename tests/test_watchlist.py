@@ -263,11 +263,12 @@ class TestTrackerOcclusionAndReappearance:
             # Identity must remain locked!
             active_trk = next(t for t in tracks if t.track_id == tid)
             assert active_trk.identity_locked
+            assert active_trk.identity is not None
             assert active_trk.identity["name"] == "John Doe"
 
         # Person leaves scene for 35 frames (> max_age 30) -> Track terminates
         for i in range(35):
-            tracks, _, term = tracker.update([], timestamp=2.0 + i * 0.033)
+            tracks, _, _term = tracker.update([], timestamp=2.0 + i * 0.033)
         assert tid not in tracker.tracks
 
         # Person re-enters the scene later -> gets a NEW track_id
@@ -287,6 +288,7 @@ class TestTrackerOcclusionAndReappearance:
         new_trk.record_biometric_match("suspect-001", "John Doe", score=0.62, tier="RED")
         new_trk.record_biometric_match("suspect-001", "John Doe", score=0.64, tier="RED")
         assert new_trk.identity_locked
+        assert new_trk.identity is not None
         assert new_trk.identity["name"] == "John Doe"
 
 
@@ -314,6 +316,7 @@ class TestBystanderNearCriticalTarget:
         trk_A = tracks[0]
         trk_A.record_biometric_match("crit-001", "Target A", score=0.85, tier="RED", threat_level="CRITICAL")
         assert trk_A.identity_locked
+        assert trk_A.identity is not None
         assert trk_A.identity["threat_level"] == "CRITICAL"
         orig_tid = trk_A.track_id
 
@@ -332,12 +335,13 @@ class TestBystanderNearCriticalTarget:
             "confidence": 0.92,
         }
         # det_B is placed at index 0 (earlier in list)
-        tracks, new_entries, _ = tracker.update([det_B, det_A], timestamp=1.033)
+        tracks, _new_entries, _ = tracker.update([det_B, det_A], timestamp=1.033)
         assert len(tracks) == 2
 
         # Track 1 MUST remain with Person A (at 0.40..0.60)
         track_1 = next(t for t in tracks if t.track_id == orig_tid)
         assert track_1.identity_locked
+        assert track_1.identity is not None
         assert track_1.identity["entry_id"] == "crit-001"
         # Track 1's horizontal center must remain close to Person A's position (0.50), not Person B's (0.58)
         assert track_1.center[0] < 0.54

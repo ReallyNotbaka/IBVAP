@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 
-from ibvap.logging_setup import JsonFormatter, _redact
+from ibvap.logging_setup import JsonFormatter, _redact  # pyright: ignore[reportPrivateUsage]
 
 
 def test_redaction() -> None:

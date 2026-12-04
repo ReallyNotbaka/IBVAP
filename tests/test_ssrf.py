@@ -117,7 +117,7 @@ def test_rebinding_revalidated_every_attempt(monkeypatch: pytest.MonkeyPatch) ->
 
     ips = iter([["8.8.8.8"], ["10.0.0.5"]])
 
-    def fake_getaddrinfo(*a: object, **k: object) -> list:
+    def fake_getaddrinfo(*a: object, **k: object) -> list[tuple[int, int, int, str, tuple[str, int]]]:
         return [(socket_mod.AF_INET, socket_mod.SOCK_STREAM, 6, "", (next(ips)[0], 0))]
 
     monkeypatch.setattr(socket_mod, "getaddrinfo", fake_getaddrinfo)

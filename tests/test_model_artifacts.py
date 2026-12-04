@@ -5,10 +5,10 @@ from typing import Any
 import pytest
 
 EXPECTED_MODELS: dict[str, dict[str, Any]] = {
-    "yolo26n.onnx": {
-        "min_size": 10_000_000,
-        "max_size": 12_000_000,
-        "sha256": "5738273eeaddb82150cb75f5a70b75c0651f792a82afcf6c8b4819c038ca57bd",
+    "yolo26m.onnx": {
+        "min_size": 75_000_000,
+        "max_size": 90_000_000,
+        "sha256": "5631854916f5d8418169580cde05647f3a1483b21a5026567f122c1fedab973d",
     },
     "face_detection_yunet_2023mar.onnx": {
         "min_size": 200_000,

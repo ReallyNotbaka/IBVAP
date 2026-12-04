@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any, cast
+
 import numpy as np
 import pytest
 
@@ -15,7 +17,7 @@ from ibvap.core.face import (
 
 def test_face_detector_init_and_blank_frame() -> None:
     detector = FaceDetector(model_path="models/face_detection_yunet_2023mar.onnx")
-    assert detector._detector is not None
+    assert detector._detector is not None  # pyright: ignore[reportPrivateUsage]
 
     blank = np.zeros((480, 640, 3), dtype=np.uint8)
     dets = detector.detect(blank)
@@ -24,14 +26,14 @@ def test_face_detector_init_and_blank_frame() -> None:
 
 def test_face_detector_nonexistent_model() -> None:
     detector = FaceDetector(model_path="models/nonexistent_model.onnx")
-    assert detector._detector is None
+    assert detector._detector is None  # pyright: ignore[reportPrivateUsage]
     blank = np.zeros((480, 640, 3), dtype=np.uint8)
     assert detector.detect(blank) == []
 
 
 def test_face_detector_with_mock_detection() -> None:
     detector = FaceDetector(model_path="models/face_detection_yunet_2023mar.onnx")
-    assert detector._detector is not None
+    assert detector._detector is not None  # pyright: ignore[reportPrivateUsage]
 
     # Mock detector._detector to return a synthetic face row
     h, w = 480, 640
@@ -53,15 +55,16 @@ def test_face_detector_with_mock_detection() -> None:
         def detect(self, img: np.ndarray) -> tuple[int, np.ndarray]:
             return 1, mock_face_row
 
-    detector._detector = MockDetector()  # type: ignore[assignment]
+    detector._detector = MockDetector()  # type: ignore[assignment]  # pyright: ignore[reportPrivateUsage]
 
     dets = detector.detect(frame)
     assert len(dets) == 1
     det = dets[0]
     assert isinstance(det, FaceDetection)
-    assert det.confidence == pytest.approx(0.85)
+    approx: Any = cast("Any", pytest.approx)  # pyright: ignore[reportUnknownMemberType]
+    assert det.confidence == approx(0.85)
     # Bbox normalized [0, 1]
-    assert det.bbox_norm == pytest.approx((100 / 640, 100 / 480, 200 / 640, 200 / 480))
+    assert det.bbox_norm == approx((100 / 640, 100 / 480, 200 / 640, 200 / 480))
     # Check landmarks
     assert det.landmarks is not None
     assert len(det.landmarks) == 5
@@ -75,7 +78,7 @@ def test_face_detector_with_mock_detection() -> None:
 
 def test_face_recognizer_init_and_feature_extraction() -> None:
     recognizer = FaceRecognizer(model_path="models/face_recognition_sface_2021dec.onnx")
-    assert recognizer._recognizer is not None
+    assert recognizer._recognizer is not None  # pyright: ignore[reportPrivateUsage]
 
     crop = np.zeros((112, 112, 3), dtype=np.uint8)
     feat = recognizer.extract_feature(crop)
@@ -85,7 +88,7 @@ def test_face_recognizer_init_and_feature_extraction() -> None:
 
 def test_face_recognizer_nonexistent_model() -> None:
     recognizer = FaceRecognizer(model_path="models/nonexistent_model.onnx")
-    assert recognizer._recognizer is None
+    assert recognizer._recognizer is None  # pyright: ignore[reportPrivateUsage]
     crop = np.zeros((112, 112, 3), dtype=np.uint8)
     feat = recognizer.extract_feature(crop)
     assert feat.shape == (1, 128)

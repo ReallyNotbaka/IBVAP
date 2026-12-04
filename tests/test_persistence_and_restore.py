@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 from sqlalchemy import select
@@ -17,17 +19,20 @@ from ibvap.services.persistence import (
     save_camera_to_db,
     save_outbox_event_to_db,
 )
-from ibvap.services.stream_worker import _CAMERAS, _STATE_MACHINES
+from ibvap.services.stream_worker import (
+    _CAMERAS,  # pyright: ignore[reportPrivateUsage]
+    _STATE_MACHINES,  # pyright: ignore[reportPrivateUsage]
+)
 
 
 @pytest.fixture(autouse=True)
-async def cleanup():
+async def cleanup() -> AsyncIterator[None]:  # pyright: ignore[reportUnusedFunction]
     yield
     await dispose_engine()
 
 
 @pytest.mark.asyncio
-async def test_persistence_camera_lifecycle_and_restore(tmp_path):
+async def test_persistence_camera_lifecycle_and_restore(tmp_path: Path) -> None:
     db_file = tmp_path / "test_persist.db"
     settings = Settings(db=DBConfig(url=f"sqlite+aiosqlite:///{db_file.as_posix()}"))
 
@@ -58,6 +63,7 @@ async def test_persistence_camera_lifecycle_and_restore(tmp_path):
         row = res.scalar_one_or_none()
         assert row is not None
         assert row.name == "North Gate Thermal"
+        assert row.meta is not None
         assert row.meta["fence"]["polygon"] == [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]
 
     # 3. Simulate process restart by clearing in-memory state
@@ -90,7 +96,7 @@ async def test_persistence_camera_lifecycle_and_restore(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_persistence_outbox_events(tmp_path):
+async def test_persistence_outbox_events(tmp_path: Path) -> None:
     db_file = tmp_path / "test_events_persist.db"
     settings = Settings(db=DBConfig(url=f"sqlite+aiosqlite:///{db_file.as_posix()}"))
 

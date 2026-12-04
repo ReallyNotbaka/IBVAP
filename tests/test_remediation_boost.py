@@ -37,7 +37,7 @@ def test_ssrf_pinning_eliminates_dns_rebinding_gap(monkeypatch: pytest.MonkeyPat
     # subsequent queries return 127.0.0.1 (loopback, forbidden).
     query_count = 0
 
-    def mock_getaddrinfo(host: str, port: Any, **kwargs: Any) -> list:
+    def mock_getaddrinfo(host: str, port: Any, **kwargs: Any) -> list[Any]:
         nonlocal query_count
         query_count += 1
         ip = "93.184.216.34" if query_count == 1 else "127.0.0.1"
@@ -81,7 +81,7 @@ def test_ssrf_pinning_handles_ipv4_ipv6_and_literals(monkeypatch: pytest.MonkeyP
     assert ips_v6 == ["2001:db8::1"]
 
     # Hostname resolving to IPv6
-    def mock_getaddrinfo_v6(host: str, port: Any, **kwargs: Any) -> list:
+    def mock_getaddrinfo_v6(host: str, port: Any, **kwargs: Any) -> list[Any]:
         return [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:db8::42", 0, 0, 0))]
 
     monkeypatch.setattr(socket, "getaddrinfo", mock_getaddrinfo_v6)
@@ -93,7 +93,7 @@ def test_ssrf_pinning_handles_ipv4_ipv6_and_literals(monkeypatch: pytest.MonkeyP
 def test_ssrf_pinning_rejects_if_any_dns_record_forbidden(monkeypatch: pytest.MonkeyPatch) -> None:
     """If a domain resolves to multiple A/AAAA records and ANY record is forbidden, fail."""
 
-    def mock_dual_records(host: str, port: Any, **kwargs: Any) -> list:
+    def mock_dual_records(host: str, port: Any, **kwargs: Any) -> list[Any]:
         return [
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),  # Public
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 0)),  # Cloud metadata
@@ -131,24 +131,19 @@ def test_ssrf_dns_rebinding_av_open_pinned_destination(monkeypatch: pytest.Monke
     dns_queries: list[str] = []
     dns_state = {"ip": "93.184.216.34"}  # Public, allowed
 
-    def mock_getaddrinfo(host: str, port: Any, **kwargs: Any) -> list:
+    def mock_getaddrinfo(host: str, port: Any, **kwargs: Any) -> list[Any]:
         dns_queries.append(host)
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (dns_state["ip"], 0))]
 
     monkeypatch.setattr(socket, "getaddrinfo", mock_getaddrinfo)
 
     av_opened_urls: list[str] = []
-
-    class DummyContainer:
-        streams = []
-
-        def close(self) -> None:
-            pass
+    av_mod: Any = av
 
     def mock_av_open(url: str, **kwargs: Any) -> Any:
         av_opened_urls.append(url)
         # Raise error to exit probe loop after recording target URL
-        raise av.error.InvalidDataError(1, "test probe stop")  # pyright: ignore[reportAttributeAccessIssue] # av.error exists at runtime; missing from pyright stubs
+        raise av_mod.error.InvalidDataError(1, "test probe stop")
 
     monkeypatch.setattr(av, "open", mock_av_open)
 
@@ -198,14 +193,14 @@ def test_anpr_bounded_history_and_dead_track_eviction() -> None:
     # Immediate eviction within grace period should preserve vehicle 1
     evicted = pipeline.evict_dead_tracks(active_track_ids=active_tracks, stream_epoch=0, grace_period_s=10.0)
     assert evicted == 0
-    assert (0, 1) in pipeline._history
+    assert (0, 1) in pipeline._history  # pyright: ignore[reportPrivateUsage]
 
     # After grace period elapsed (simulate with grace_period_s=0.0):
     evicted = pipeline.evict_dead_tracks(active_track_ids=active_tracks, stream_epoch=0, grace_period_s=0.0)
     assert evicted == 1
-    assert (0, 1) not in pipeline._history
-    assert (0, 2) in pipeline._history
-    assert (0, 3) in pipeline._history
+    assert (0, 1) not in pipeline._history  # pyright: ignore[reportPrivateUsage]
+    assert (0, 2) in pipeline._history  # pyright: ignore[reportPrivateUsage]
+    assert (0, 3) in pipeline._history  # pyright: ignore[reportPrivateUsage]
 
     # Active tracks 2 and 3 retain full consensus votes
     assert pipeline.votes_for(2, "MH02CD2222", stream_epoch=0) == 5
@@ -275,12 +270,12 @@ def test_anpr_long_running_stream_bounded_growth() -> None:
         pipeline.evict_dead_tracks(active_track_ids=active_ids, stream_epoch=0, grace_period_s=0.0)
 
         # At any point, history size is strictly equal to active vehicle count (5)
-        assert len(pipeline._history) == 5
-        assert len(pipeline._last_active) == 5
+        assert len(pipeline._history) == 5  # pyright: ignore[reportPrivateUsage]
+        assert len(pipeline._last_active) == 5  # pyright: ignore[reportPrivateUsage]
         current_vehicle_id += 5
 
     # Memory state is flat and bounded, exactly 5 vehicles in memory after 250 vehicles passed
-    assert len(pipeline._history) == 5
+    assert len(pipeline._history) == 5  # pyright: ignore[reportPrivateUsage]
 
 
 def test_anpr_many_vehicles_entering_leaving_bounded_memory() -> None:
@@ -294,8 +289,8 @@ def test_anpr_many_vehicles_entering_leaving_bounded_memory() -> None:
         pipeline.evict_dead_tracks(active_track_ids={vid}, stream_epoch=0, grace_period_s=0.0)
 
     # Size should be exactly 1 (the single active vehicle), NOT 1000!
-    assert len(pipeline._history) == 1
-    assert (0, 1000) in pipeline._history
+    assert len(pipeline._history) == 1  # pyright: ignore[reportPrivateUsage]
+    assert (0, 1000) in pipeline._history  # pyright: ignore[reportPrivateUsage]
 
 
 def test_anpr_lru_hard_capacity_limit() -> None:
@@ -304,10 +299,10 @@ def test_anpr_lru_hard_capacity_limit() -> None:
     for vid in range(1, 101):
         pipeline.consensus_for(vehicle_id=vid, text=f"PLATE{vid:03d}", stream_epoch=0)
 
-    assert len(pipeline._history) == 20
+    assert len(pipeline._history) == 20  # pyright: ignore[reportPrivateUsage]
     # The oldest 80 vehicles were evicted by LRU
-    assert (0, 1) not in pipeline._history
-    assert (0, 100) in pipeline._history
+    assert (0, 1) not in pipeline._history  # pyright: ignore[reportPrivateUsage]
+    assert (0, 100) in pipeline._history  # pyright: ignore[reportPrivateUsage]
 
 
 def test_anpr_repeated_ids_no_cross_contamination() -> None:
@@ -321,7 +316,7 @@ def test_anpr_repeated_ids_no_cross_contamination() -> None:
 
     # Vehicle 5 departs and is evicted
     pipeline.evict_dead_tracks(active_track_ids=set(), stream_epoch=0, grace_period_s=0.0)
-    assert (0, 5) not in pipeline._history
+    assert (0, 5) not in pipeline._history  # pyright: ignore[reportPrivateUsage]
 
     # New vehicle assigned ID 5 later
     c = pipeline.consensus_for(vehicle_id=5, text="NEWPLATE02", stream_epoch=0)
@@ -334,12 +329,12 @@ def test_anpr_stream_epoch_bump_purges_old_history() -> None:
     """When stream reconnects (epoch changes), old epoch votes are purged."""
     pipeline = ANPRPipeline()
     pipeline.consensus_for(vehicle_id=1, text="EPOCH0PLATE", stream_epoch=0)
-    assert (0, 1) in pipeline._history
+    assert (0, 1) in pipeline._history  # pyright: ignore[reportPrivateUsage]
 
     # Reconnect -> epoch 1
     pipeline.consensus_for(vehicle_id=1, text="EPOCH1PLATE", stream_epoch=1)
-    assert (0, 1) not in pipeline._history
-    assert (1, 1) in pipeline._history
+    assert (0, 1) not in pipeline._history  # pyright: ignore[reportPrivateUsage]
+    assert (1, 1) in pipeline._history  # pyright: ignore[reportPrivateUsage]
 
 
 # ============================================================================
@@ -405,7 +400,7 @@ def test_rtsp_worker_stall_shutdown_within_timeout(monkeypatch: pytest.MonkeyPat
     t_srv.start()
 
     cam_id = "test-cam-stall-1"
-    SW._CAMERAS[cam_id] = {
+    SW._CAMERAS[cam_id] = {  # pyright: ignore[reportPrivateUsage]
         "id": cam_id,
         "name": "Stall Test Camera",
         "endpoint": f"http://127.0.0.1:{port}/video",
@@ -418,17 +413,20 @@ def test_rtsp_worker_stall_shutdown_within_timeout(monkeypatch: pytest.MonkeyPat
     }
     sm = CameraStateMachine(camera_id=cam_id)
     sm.state = CameraState.STREAMING
-    SW._STATE_MACHINES[cam_id] = sm
+    SW._STATE_MACHINES[cam_id] = sm  # pyright: ignore[reportPrivateUsage]
 
     # Allow local test server to be reached without loopback SSRF block
-    monkeypatch.setattr(SW, "pin_stream_url", lambda url, policy, timeout: (url, ["127.0.0.1"]))
+    def _mock_pin(url: str, *args: object, **kwargs: object) -> tuple[str, list[str]]:
+        return (url, ["127.0.0.1"])
 
-    SW._start_camera_worker(cam_id)
+    monkeypatch.setattr(SW, "pin_stream_url", _mock_pin)
+
+    SW._start_camera_worker(cam_id)  # pyright: ignore[reportPrivateUsage]
     time.sleep(0.5)
 
     # Stop worker: must join cleanly and return True within default timeout
     t0 = time.monotonic()
-    stopped = SW._stop_worker(cam_id, timeout=3.0)
+    stopped = SW._stop_worker(cam_id, timeout=3.0)  # pyright: ignore[reportPrivateUsage]
     dur = time.monotonic() - t0
 
     assert stopped is True
@@ -437,8 +435,8 @@ def test_rtsp_worker_stall_shutdown_within_timeout(monkeypatch: pytest.MonkeyPat
     assert len(active) == 0
 
     srv.close()
-    SW._CAMERAS.pop(cam_id, None)
-    SW._STATE_MACHINES.pop(cam_id, None)
+    SW._CAMERAS.pop(cam_id, None)  # pyright: ignore[reportPrivateUsage]
+    SW._STATE_MACHINES.pop(cam_id, None)  # pyright: ignore[reportPrivateUsage]
 
 
 def test_rtsp_worker_reconnect_during_stall_no_double_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -448,7 +446,7 @@ def test_rtsp_worker_reconnect_during_stall_no_double_spawn(monkeypatch: pytest.
     srv.listen(5)
     port = srv.getsockname()[1]
 
-    def serve():
+    def serve() -> None:
         while True:
             try:
                 conn, _ = srv.accept()
@@ -469,7 +467,7 @@ def test_rtsp_worker_reconnect_during_stall_no_double_spawn(monkeypatch: pytest.
     t_srv.start()
 
     cam_id = "test-cam-stall-2"
-    SW._CAMERAS[cam_id] = {
+    SW._CAMERAS[cam_id] = {  # pyright: ignore[reportPrivateUsage]
         "id": cam_id,
         "name": "Stall Reconnect Camera",
         "endpoint": f"http://127.0.0.1:{port}/video",
@@ -482,26 +480,29 @@ def test_rtsp_worker_reconnect_during_stall_no_double_spawn(monkeypatch: pytest.
     }
     sm = CameraStateMachine(camera_id=cam_id)
     sm.state = CameraState.STREAMING
-    SW._STATE_MACHINES[cam_id] = sm
+    SW._STATE_MACHINES[cam_id] = sm  # pyright: ignore[reportPrivateUsage]
 
-    monkeypatch.setattr(SW, "pin_stream_url", lambda url, policy, timeout: (url, ["127.0.0.1"]))
+    def _mock_pin(url: str, *args: object, **kwargs: object) -> tuple[str, list[str]]:
+        return (url, ["127.0.0.1"])
 
-    SW._start_camera_worker(cam_id)
+    monkeypatch.setattr(SW, "pin_stream_url", _mock_pin)
+
+    SW._start_camera_worker(cam_id)  # pyright: ignore[reportPrivateUsage]
     time.sleep(0.5)
 
     # Simulate rapid operator reconnect while stream is stalled
-    SW._stop_worker(cam_id, timeout=2.5)
-    SW._start_camera_worker(cam_id)
+    SW._stop_worker(cam_id, timeout=2.5)  # pyright: ignore[reportPrivateUsage]
+    SW._start_camera_worker(cam_id)  # pyright: ignore[reportPrivateUsage]
 
     # At all times, there must be at most 1 alive worker thread
     active = [t for t in threading.enumerate() if t.name == f"camera-{cam_id[:8]}" and t.is_alive()]
     assert len(active) <= 1, f"Expected <= 1 alive worker thread, found {len(active)}"
 
     # Clean up
-    SW._stop_worker(cam_id, timeout=2.5)
+    SW._stop_worker(cam_id, timeout=2.5)  # pyright: ignore[reportPrivateUsage]
     srv.close()
-    SW._CAMERAS.pop(cam_id, None)
-    SW._STATE_MACHINES.pop(cam_id, None)
+    SW._CAMERAS.pop(cam_id, None)  # pyright: ignore[reportPrivateUsage]
+    SW._STATE_MACHINES.pop(cam_id, None)  # pyright: ignore[reportPrivateUsage]
 
 
 def test_ssrf_check_http_redirect_uses_pinned_ip_no_dns_rebinding(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -512,7 +513,7 @@ def test_ssrf_check_http_redirect_uses_pinned_ip_no_dns_rebinding(monkeypatch: p
     """
     dns_queries: list[str] = []
 
-    def mock_getaddrinfo(host: str, port: Any, **kwargs: Any) -> list:
+    def mock_getaddrinfo(host: str, port: Any, **kwargs: Any) -> list[Any]:
         dns_queries.append(host)
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 80))]
 
@@ -528,7 +529,7 @@ def test_ssrf_check_http_redirect_uses_pinned_ip_no_dns_rebinding(monkeypatch: p
     monkeypatch.setattr(socket, "create_connection", mock_create_connection)
 
     url = "http://rebind-test.attacker.com:8080/stream"
-    pinned_url, ips = pin_stream_url(url, DEFAULT_POLICY, timeout=1.0)
+    pin_stream_url(url, DEFAULT_POLICY, timeout=1.0)
 
     # 1. DNS was queried only for the initial resolution
     assert dns_queries == ["rebind-test.attacker.com"]
@@ -545,15 +546,16 @@ def test_ssrf_probe_url_disables_ffmpeg_redirects(monkeypatch: pytest.MonkeyPatc
     from ibvap.core.probe import probe_url
 
     captured_opts: dict[str, str] = {}
+    av_mod: Any = av
 
     def mock_av_open(url: str, **kwargs: Any) -> Any:
         options = kwargs.get("options", {})
         captured_opts.update(options)
-        raise av.error.InvalidDataError(1, "mock open exit")  # pyright: ignore[reportAttributeAccessIssue] # av.error exists at runtime; missing from pyright stubs
+        raise av_mod.error.InvalidDataError(1, "mock open exit")
 
     monkeypatch.setattr(av, "open", mock_av_open)
 
-    def mock_gai(host: str, port: Any, **kwargs: Any) -> list:
+    def mock_gai(host: str, port: Any, **kwargs: Any) -> list[Any]:
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
 
     monkeypatch.setattr(socket, "getaddrinfo", mock_gai)
@@ -571,13 +573,13 @@ def test_ssrf_reconnect_rebind_transitions_to_failed(monkeypatch: pytest.MonkeyP
     """When a streaming camera rebinds to a forbidden IP on reconnect, worker marks FAILED and stops."""
     dns_state = {"ip": "93.184.216.34"}
 
-    def mock_gai(host: str, port: Any, **kwargs: Any) -> list:
+    def mock_gai(host: str, port: Any, **kwargs: Any) -> list[Any]:
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (dns_state["ip"], 0))]
 
     monkeypatch.setattr(socket, "getaddrinfo", mock_gai)
 
     cam_id = "test-cam-rebind-fail"
-    SW._CAMERAS[cam_id] = {
+    SW._CAMERAS[cam_id] = {  # pyright: ignore[reportPrivateUsage]
         "id": cam_id,
         "name": "Rebind Fail Cam",
         "endpoint": "rtsp://camera.attacker.com:554/live",
@@ -589,7 +591,7 @@ def test_ssrf_reconnect_rebind_transitions_to_failed(monkeypatch: pytest.MonkeyP
     }
     sm = CameraStateMachine(camera_id=cam_id)
     sm.state = CameraState.STREAMING
-    SW._STATE_MACHINES[cam_id] = sm
+    SW._STATE_MACHINES[cam_id] = sm  # pyright: ignore[reportPrivateUsage]
 
     try:
         # Attacker executes DNS rebinding attack
@@ -597,14 +599,14 @@ def test_ssrf_reconnect_rebind_transitions_to_failed(monkeypatch: pytest.MonkeyP
 
         stop = threading.Event()
         # Run one cycle of _camera_worker
-        SW._camera_worker(cam_id, stop)
+        SW._camera_worker(cam_id, stop)  # pyright: ignore[reportPrivateUsage]
 
         # Observed state must be FAILED, NOT endlessly spinning in RECONNECTING
-        assert SW._CAMERAS[cam_id]["observed_state"] == "FAILED"
+        assert SW._CAMERAS[cam_id]["observed_state"] == "FAILED"  # pyright: ignore[reportPrivateUsage]
         assert sm.state == CameraState.FAILED
     finally:
-        SW._CAMERAS.pop(cam_id, None)
-        SW._STATE_MACHINES.pop(cam_id, None)
+        SW._CAMERAS.pop(cam_id, None)  # pyright: ignore[reportPrivateUsage]
+        SW._STATE_MACHINES.pop(cam_id, None)  # pyright: ignore[reportPrivateUsage]
 
 
 def test_anpr_concurrent_access_thread_safety() -> None:
@@ -640,14 +642,14 @@ def test_anpr_concurrent_access_thread_safety() -> None:
         t.join(timeout=5.0)
 
     assert len(errors) == 0, f"Concurrent ANPR operations raised exceptions: {errors}"
-    assert len(pipeline._history) <= 20, "ANPR history exceeded max_history_tracks capacity"
+    assert len(pipeline._history) <= 20, "ANPR history exceeded max_history_tracks capacity"  # pyright: ignore[reportPrivateUsage]
 
 
 def test_rtsp_worker_start_lock_contention_eliminated() -> None:
     """A stopping thread on Camera 1 does not block Camera 2 from starting or acquiring _WORKERS_LOCK."""
     cam1 = "cam-lock-test-1"
 
-    SW._CAMERAS[cam1] = {
+    SW._CAMERAS[cam1] = {  # pyright: ignore[reportPrivateUsage]
         "id": cam1,
         "name": "Lock Test Cam",
         "endpoint": "synthetic://test",
@@ -666,11 +668,11 @@ def test_rtsp_worker_start_lock_contention_eliminated() -> None:
     t1 = threading.Thread(target=slow_stopping_thread, daemon=True)
     t1.start()
 
-    with SW._WORKERS_LOCK:
-        SW._STOPPING_WORKERS[cam1] = [t1]
+    with SW._WORKERS_LOCK:  # pyright: ignore[reportPrivateUsage]
+        SW._STOPPING_WORKERS[cam1] = [t1]  # pyright: ignore[reportPrivateUsage]
 
     # Thread starts camera 1 worker, which coordinates with stopping t1
-    t_start = threading.Thread(target=SW._start_camera_worker, args=(cam1,), daemon=True)
+    t_start = threading.Thread(target=SW._start_camera_worker, args=(cam1,), daemon=True)  # pyright: ignore[reportPrivateUsage]
     t_start.start()
 
     # Give t_start a moment to reach coordinate step
@@ -678,18 +680,18 @@ def test_rtsp_worker_start_lock_contention_eliminated() -> None:
 
     # Verify that Camera 2 can acquire _WORKERS_LOCK immediately (< 0.1s)
     t0 = time.monotonic()
-    acquired = SW._WORKERS_LOCK.acquire(timeout=0.2)
+    acquired = SW._WORKERS_LOCK.acquire(timeout=0.2)  # pyright: ignore[reportPrivateUsage]
     dur = time.monotonic() - t0
     if acquired:
-        SW._WORKERS_LOCK.release()
+        SW._WORKERS_LOCK.release()  # pyright: ignore[reportPrivateUsage]
 
     # Clean up
     stuck_event.set()
     t_start.join(timeout=2.0)
     t1.join(timeout=2.0)
-    SW._STOPPING_WORKERS.pop(cam1, None)
-    SW._CAMERAS.pop(cam1, None)
-    SW._stop_worker(cam1, timeout=1.0)
+    SW._STOPPING_WORKERS.pop(cam1, None)  # pyright: ignore[reportPrivateUsage]
+    SW._CAMERAS.pop(cam1, None)  # pyright: ignore[reportPrivateUsage]
+    SW._stop_worker(cam1, timeout=1.0)  # pyright: ignore[reportPrivateUsage]
 
     assert acquired is True
     assert dur < 0.2, f"_WORKERS_LOCK was held for {dur:.3f}s during stopping worker join"
@@ -702,7 +704,7 @@ def test_rtsp_worker_midstream_stall_disable_and_reconnect(monkeypatch: pytest.M
     srv.listen(5)
     port = srv.getsockname()[1]
 
-    def serve():
+    def serve() -> None:
         while True:
             try:
                 conn, _ = srv.accept()
@@ -724,7 +726,7 @@ def test_rtsp_worker_midstream_stall_disable_and_reconnect(monkeypatch: pytest.M
     t_srv.start()
 
     cam_id = "test-cam-stall-disable-rec"
-    SW._CAMERAS[cam_id] = {
+    SW._CAMERAS[cam_id] = {  # pyright: ignore[reportPrivateUsage]
         "id": cam_id,
         "name": "Stall Disable Reconnect Cam",
         "endpoint": f"http://127.0.0.1:{port}/video",
@@ -737,22 +739,25 @@ def test_rtsp_worker_midstream_stall_disable_and_reconnect(monkeypatch: pytest.M
     }
     sm = CameraStateMachine(camera_id=cam_id)
     sm.state = CameraState.STREAMING
-    SW._STATE_MACHINES[cam_id] = sm
+    SW._STATE_MACHINES[cam_id] = sm  # pyright: ignore[reportPrivateUsage]
 
-    monkeypatch.setattr(SW, "pin_stream_url", lambda url, policy, timeout: (url, ["127.0.0.1"]))
+    def _mock_pin(url: str, *args: object, **kwargs: object) -> tuple[str, list[str]]:
+        return (url, ["127.0.0.1"])
 
-    SW._start_camera_worker(cam_id)
+    monkeypatch.setattr(SW, "pin_stream_url", _mock_pin)
+
+    SW._start_camera_worker(cam_id)  # pyright: ignore[reportPrivateUsage]
     time.sleep(0.5)
 
     # 1. Disable during midstream stall
     sm.disable()
-    SW._CAMERAS[cam_id]["observed_state"] = sm.state.value
-    SW._CAMERAS[cam_id]["desired_state"] = "DISABLED"
+    SW._CAMERAS[cam_id]["observed_state"] = sm.state.value  # pyright: ignore[reportPrivateUsage]
+    SW._CAMERAS[cam_id]["desired_state"] = "DISABLED"  # pyright: ignore[reportPrivateUsage]
     t0 = time.monotonic()
-    stopped = SW._stop_worker(cam_id, timeout=3.5)
+    stopped = SW._stop_worker(cam_id, timeout=3.5)  # pyright: ignore[reportPrivateUsage]
     assert stopped is True
     assert time.monotonic() - t0 <= 3.5
-    assert SW._CAMERAS[cam_id]["observed_state"] == "DISABLED"
+    assert SW._CAMERAS[cam_id]["observed_state"] == "DISABLED"  # pyright: ignore[reportPrivateUsage]
 
     # 2. Reconnect camera: starts cleanly without leaked duplicate threads
     sm.transition(CameraState.DRAFT, reason="enable", safe_message="Enabled")
@@ -760,16 +765,16 @@ def test_rtsp_worker_midstream_stall_disable_and_reconnect(monkeypatch: pytest.M
     sm.transition(CameraState.SAVING, reason="enable", safe_message="Saving")
     sm.transition(CameraState.STARTING, reason="start", safe_message="Starting")
     sm.transition(CameraState.STREAMING, reason="streaming", safe_message="Streaming")
-    SW._CAMERAS[cam_id]["observed_state"] = "STREAMING"
-    SW._CAMERAS[cam_id]["desired_state"] = "STREAMING"
-    SW._start_camera_worker(cam_id)
+    SW._CAMERAS[cam_id]["observed_state"] = "STREAMING"  # pyright: ignore[reportPrivateUsage]
+    SW._CAMERAS[cam_id]["desired_state"] = "STREAMING"  # pyright: ignore[reportPrivateUsage]
+    SW._start_camera_worker(cam_id)  # pyright: ignore[reportPrivateUsage]
 
     time.sleep(0.5)
     active = [t for t in threading.enumerate() if t.name == f"camera-{cam_id[:8]}" and t.is_alive()]
     assert len(active) == 1
 
     # Final cleanup
-    SW._stop_worker(cam_id, timeout=2.5)
+    SW._stop_worker(cam_id, timeout=2.5)  # pyright: ignore[reportPrivateUsage]
     srv.close()
-    SW._CAMERAS.pop(cam_id, None)
-    SW._STATE_MACHINES.pop(cam_id, None)
+    SW._CAMERAS.pop(cam_id, None)  # pyright: ignore[reportPrivateUsage]
+    SW._STATE_MACHINES.pop(cam_id, None)  # pyright: ignore[reportPrivateUsage]

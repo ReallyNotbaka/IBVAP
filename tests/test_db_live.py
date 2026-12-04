@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from ibvap.config import DBConfig, Settings
@@ -23,13 +24,13 @@ from ibvap.models import (
 
 
 @pytest.fixture(autouse=True)
-async def cleanup_db_engine():
+async def cleanup_db_engine():  # type: ignore[misc]  # pyright: ignore[reportUnusedFunction]
     yield
     await dispose_engine()
 
 
 @pytest.mark.asyncio
-async def test_live_db_schema_creation_and_crud(memory_db):
+async def test_live_db_schema_creation_and_crud(memory_db: async_sessionmaker[AsyncSession]) -> None:
     sm = memory_db
 
     # 1. Create Organization
@@ -101,7 +102,7 @@ async def test_live_db_schema_creation_and_crud(memory_db):
 
 
 @pytest.mark.asyncio
-async def test_live_db_outbox_operations(memory_db):
+async def test_live_db_outbox_operations(memory_db: async_sessionmaker[AsyncSession]) -> None:
     sm = memory_db
 
     # Insert outbox records
@@ -144,7 +145,7 @@ async def test_live_db_outbox_operations(memory_db):
 
 
 @pytest.mark.asyncio
-async def test_live_db_transaction_rollback(memory_db):
+async def test_live_db_transaction_rollback(memory_db: async_sessionmaker[AsyncSession]) -> None:
     sm = memory_db
 
     # Insert initial organization
@@ -169,7 +170,7 @@ async def test_live_db_transaction_rollback(memory_db):
 
 
 @pytest.mark.asyncio
-async def test_live_db_fastapi_dependency_generator():
+async def test_live_db_fastapi_dependency_generator() -> None:
     settings = Settings(db=DBConfig(url="sqlite+aiosqlite:///:memory:"))
     await dispose_engine()
     engine = get_engine(settings)
@@ -203,7 +204,7 @@ async def test_live_db_fastapi_dependency_generator():
 
 
 @pytest.mark.asyncio
-async def test_live_db_file_based_sqlite(tmp_path: Path):
+async def test_live_db_file_based_sqlite(tmp_path: Path) -> None:
     db_file = tmp_path / "test_ibvap.db"
     db_url = f"sqlite+aiosqlite:///{db_file.as_posix()}"
     settings = Settings(db=DBConfig(url=db_url))
@@ -233,7 +234,7 @@ async def test_live_db_file_based_sqlite(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_live_db_all_models_persistence(memory_db):
+async def test_live_db_all_models_persistence(memory_db: async_sessionmaker[AsyncSession]) -> None:
     sm = memory_db
     async with sm() as session:
         org = Organization(name="Full Stack Org")
@@ -297,7 +298,7 @@ async def test_live_db_all_models_persistence(memory_db):
 
 
 @pytest.mark.asyncio
-async def test_live_db_relationship_loading(memory_db):
+async def test_live_db_relationship_loading(memory_db: async_sessionmaker[AsyncSession]) -> None:
     sm = memory_db
     async with sm() as session:
         org = Organization(name="Org with Relationships")
@@ -326,7 +327,7 @@ async def test_live_db_relationship_loading(memory_db):
         assert "Gate-Cam-2" in cam_names
 
 
-def test_db_config_validation():
+def test_db_config_validation() -> None:
     from pydantic import ValidationError
 
     # Valid PostgreSQL URL

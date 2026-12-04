@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from ibvap.core.detector import Detection
 from ibvap.core.homography import HomographyProjector
-from ibvap.core.jail import _clean_file_path
+from ibvap.core.jail import _clean_file_path  # pyright: ignore[reportPrivateUsage]
 from ibvap.core.pipeline import MiniPipeline
 from ibvap.core.rules import RuleEngine, Tripwire
 from ibvap.core.ssrf import SSRFError, validate_endpoint
@@ -58,7 +58,7 @@ def test_analyze_upload_rejects_unfinalized_upload(api_client: TestClient) -> No
     )
     assert res.status_code == 200
     uid = res.json()["upload_id"]
-    stored_path = uploads_route._UPLOADS[uid].get("path")
+    stored_path = uploads_route._UPLOADS[uid].get("path")  # pyright: ignore[reportPrivateUsage]
     try:
         analyze = api_client.post(f"/api/v1/uploads/{uid}/analyze")
         assert analyze.status_code == 409
@@ -127,9 +127,9 @@ def test_rules_preserves_non_zero_last_side_on_collinear_step_and_enforces_coold
     assert crossed[0]["type"] == "tripwire_cross"
 
     # Cooldown must measure true elapsed time across arbitrary timestamps.
-    assert eng._should_emit("d1", 9.9) is True
-    assert eng._should_emit("d1", 10.1) is False
-    assert eng._should_emit("d1", 14.9) is True
+    assert eng._should_emit("d1", 9.9) is True  # pyright: ignore[reportPrivateUsage]
+    assert eng._should_emit("d1", 10.1) is False  # pyright: ignore[reportPrivateUsage]
+    assert eng._should_emit("d1", 14.9) is True  # pyright: ignore[reportPrivateUsage]
 
 
 def test_disabled_and_line_zones_skip_loitering_mirror() -> None:
@@ -219,8 +219,16 @@ def test_probe_url_hashes_strided_frame_and_builds_preview(monkeypatch: pytest.M
         def close(self) -> None:
             pass
 
-    monkeypatch.setattr(probe_mod, "pin_stream_url", lambda url, policy, timeout=3.0: (url, []))
-    monkeypatch.setattr(probe_mod.av, "open", lambda *args, **kwargs: _FakeContainer())
+    def _fake_pin(url: str, policy: Any, timeout: float = 3.0) -> tuple[str, list[str]]:
+        del policy, timeout
+        return url, []
+
+    def _fake_open(*args: Any, **kwargs: Any) -> _FakeContainer:
+        del args, kwargs
+        return _FakeContainer()
+
+    monkeypatch.setattr(probe_mod, "pin_stream_url", _fake_pin)
+    monkeypatch.setattr(probe_mod.av, "open", _fake_open)
 
     res, frames = probe_mod.probe_url("http://192.168.1.25:8080/video", max_frames=1)
     assert res.is_valid is True
@@ -369,14 +377,14 @@ def test_notify_stream_subscribers_skips_already_set_events() -> None:
     ev_unset = asyncio.Event()
 
     fake_loop: Any = _FakeLoop()
-    with sw._STREAM_SUBSCRIBERS_LOCK:
-        sw._STREAM_SUBSCRIBERS[cam_id] = {
+    with sw._STREAM_SUBSCRIBERS_LOCK:  # pyright: ignore[reportPrivateUsage]
+        sw._STREAM_SUBSCRIBERS[cam_id] = {  # pyright: ignore[reportPrivateUsage]
             (fake_loop, ev_set),
             (fake_loop, ev_unset),
         }
     try:
-        sw._notify_stream_subscribers(cam_id)
+        sw._notify_stream_subscribers(cam_id)  # pyright: ignore[reportPrivateUsage]
         assert len(scheduled) == 1
     finally:
-        with sw._STREAM_SUBSCRIBERS_LOCK:
-            sw._STREAM_SUBSCRIBERS.pop(cam_id, None)
+        with sw._STREAM_SUBSCRIBERS_LOCK:  # pyright: ignore[reportPrivateUsage]
+            sw._STREAM_SUBSCRIBERS.pop(cam_id, None)  # pyright: ignore[reportPrivateUsage]

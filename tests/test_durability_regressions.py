@@ -11,6 +11,7 @@ import pathlib
 import re
 import sys
 import uuid
+from collections.abc import AsyncIterator
 
 import pytest
 from sqlalchemy import select
@@ -25,7 +26,7 @@ from ibvap.services import persistence as persistence_module
 
 
 @pytest.fixture(autouse=True)
-async def _isolate():
+async def _isolate() -> AsyncIterator[None]:  # pyright: ignore[reportUnusedFunction]
     outbox_module.clear_all()
     await dispose_engine()
     yield
@@ -52,7 +53,7 @@ def test_sqlite_memory_engine_uses_staticpool() -> None:
     assert type(eng.pool).__name__ == "StaticPool"
 
 
-def test_get_engine_file_sqlite_uses_staticpool(tmp_path) -> None:
+def test_get_engine_file_sqlite_uses_staticpool(tmp_path: pathlib.Path) -> None:
     settings = Settings(db=DBConfig(url=f"sqlite+aiosqlite:///{(tmp_path / 'f.db').as_posix()}"))
     eng = get_engine(settings)
     assert type(eng.pool).__name__ == "StaticPool"
@@ -69,13 +70,13 @@ def test_engine_cache_keyed_by_url() -> None:
     assert a1 is not b
 
 
-def test_get_engine_delegates_to_url_cache(tmp_path) -> None:
+def test_get_engine_delegates_to_url_cache(tmp_path: pathlib.Path) -> None:
     url = f"sqlite+aiosqlite:///{(tmp_path / 'g.db').as_posix()}"
     settings = Settings(db=DBConfig(url=url))
     assert get_engine(settings) is db_module.get_engine_for_url(url)
 
 
-def test_sessionmaker_bound_to_cached_engine(tmp_path) -> None:
+def test_sessionmaker_bound_to_cached_engine(tmp_path: pathlib.Path) -> None:
     url = f"sqlite+aiosqlite:///{(tmp_path / 's.db').as_posix()}"
     settings = Settings(db=DBConfig(url=url))
     sm1 = get_sessionmaker(settings)
@@ -90,7 +91,7 @@ _SENTINEL_DEDUP = "durability-dedup-1"
 
 
 @pytest.mark.asyncio
-async def test_save_event_with_outbox_survives_restore(tmp_path) -> None:
+async def test_save_event_with_outbox_survives_restore(tmp_path: pathlib.Path) -> None:
     db_file = tmp_path / "outbox_survives.db"
     settings = Settings(db=DBConfig(url=f"sqlite+aiosqlite:///{db_file.as_posix()}"))
     await persistence_module.init_persistence(settings)
@@ -105,9 +106,9 @@ async def test_save_event_with_outbox_survives_restore(tmp_path) -> None:
         await session.commit()
 
     # In-mem entry id must equal the returned (DB row) id so mark_delivered works.
-    assert eid in outbox_module._OUTBOX_ID_INDEX
+    assert eid in outbox_module._OUTBOX_ID_INDEX  # pyright: ignore[reportPrivateUsage]
     outbox_module.mark_delivered(eid)
-    assert outbox_module._OUTBOX_ID_INDEX[eid].status == "done"
+    assert outbox_module._OUTBOX_ID_INDEX[eid].status == "done"  # pyright: ignore[reportPrivateUsage]
 
     # Simulate process restart: drop all in-memory state, restore from DB.
     outbox_module.clear_all()
@@ -115,16 +116,16 @@ async def test_save_event_with_outbox_survives_restore(tmp_path) -> None:
     await persistence_module.init_persistence(settings)
 
     assert any(e.get("id") == eid for e in outbox_module.list_events())
-    assert _SENTINEL_DEDUP in outbox_module._DEDUP_OUTBOX_INDEX
-    assert _SENTINEL_DEDUP in outbox_module._DEDUP_EVENT_INDEX
-    assert eid in outbox_module._OUTBOX_ID_INDEX
+    assert _SENTINEL_DEDUP in outbox_module._DEDUP_OUTBOX_INDEX  # pyright: ignore[reportPrivateUsage]
+    assert _SENTINEL_DEDUP in outbox_module._DEDUP_EVENT_INDEX  # pyright: ignore[reportPrivateUsage]
+    assert eid in outbox_module._OUTBOX_ID_INDEX  # pyright: ignore[reportPrivateUsage]
     # Ids stable across restart: mark_delivered works on the restored entry too.
     outbox_module.mark_delivered(eid)
-    assert outbox_module._OUTBOX_ID_INDEX[eid].status == "done"
+    assert outbox_module._OUTBOX_ID_INDEX[eid].status == "done"  # pyright: ignore[reportPrivateUsage]
 
 
 @pytest.mark.asyncio
-async def test_save_event_with_outbox_defers_commit(tmp_path) -> None:
+async def test_save_event_with_outbox_defers_commit(tmp_path: pathlib.Path) -> None:
     from ibvap.models import Outbox as DBOutbox
 
     db_file = tmp_path / "outbox_defer.db"
@@ -137,8 +138,8 @@ async def test_save_event_with_outbox_defers_commit(tmp_path) -> None:
         await session.rollback()  # caller decides; function must NOT have committed
 
     # Rollback discards both the row AND the deferred in-mem mirror: no phantoms.
-    assert "defer-dedup-1" not in outbox_module._DEDUP_OUTBOX_INDEX
-    assert "defer-dedup-1" not in outbox_module._DEDUP_EVENT_INDEX
+    assert "defer-dedup-1" not in outbox_module._DEDUP_OUTBOX_INDEX  # pyright: ignore[reportPrivateUsage]
+    assert "defer-dedup-1" not in outbox_module._DEDUP_EVENT_INDEX  # pyright: ignore[reportPrivateUsage]
     assert all(e.get("dedup_key") != "defer-dedup-1" for e in outbox_module.list_events())
 
     async with sm() as session:
@@ -147,7 +148,7 @@ async def test_save_event_with_outbox_defers_commit(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_save_event_with_outbox_dedup_idempotent(tmp_path) -> None:
+async def test_save_event_with_outbox_dedup_idempotent(tmp_path: pathlib.Path) -> None:
     from ibvap.models import Outbox as DBOutbox
 
     db_file = tmp_path / "outbox_dupe.db"
@@ -176,7 +177,7 @@ _BAD_PG_URL = "postgresql+asyncpg://ibvap:ibvap@127.0.0.1:1/ibvap"
 
 
 @pytest.mark.asyncio
-async def test_no_silent_pg_fallback_without_flag(monkeypatch) -> None:
+async def test_no_silent_pg_fallback_without_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("IBVAP_DB__ALLOW_SQLITE_FALLBACK", raising=False)
     settings = Settings(db=DBConfig(url=_BAD_PG_URL))
     with pytest.raises((DBAPIError, OSError)):
@@ -184,7 +185,7 @@ async def test_no_silent_pg_fallback_without_flag(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_sqlite_fallback_allowed_with_flag(monkeypatch, tmp_path) -> None:
+async def test_sqlite_fallback_allowed_with_flag(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
     monkeypatch.setenv("IBVAP_DB__ALLOW_SQLITE_FALLBACK", "1")
     monkeypatch.chdir(tmp_path)
     settings = Settings(db=DBConfig(url=_BAD_PG_URL))
@@ -194,15 +195,15 @@ async def test_sqlite_fallback_allowed_with_flag(monkeypatch, tmp_path) -> None:
     # SAME engine object (absolute fallback URL), not create a second engine.
     # NOTE: get_engine() must run FIRST — a get_engine_for_url() hit would
     # re-stick the ambient URL and mask a stale _CURRENT_URL.
-    _, fallback_url = db_module._fallback_sqlite_url(settings)
+    _, fallback_url = db_module._fallback_sqlite_url(settings)  # pyright: ignore[reportPrivateUsage]
     assert get_engine() is db_module.get_engine_for_url(fallback_url)
     assert get_sessionmaker().kw["bind"] is db_module.get_engine_for_url(fallback_url)
     assert get_engine(settings) is db_module.get_engine_for_url(fallback_url)
 
 
-def test_fallback_sqlite_url_resolves_absolute(monkeypatch, tmp_path) -> None:
+def test_fallback_sqlite_url_resolves_absolute(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
     monkeypatch.chdir(tmp_path)
-    path, url = db_module._fallback_sqlite_url(None)
+    path, url = db_module._fallback_sqlite_url(None)  # pyright: ignore[reportPrivateUsage]
     assert pathlib.Path(path).is_absolute()
     assert pathlib.Path(path) == tmp_path / "data" / "ibvap.db"
     assert url == f"sqlite+aiosqlite:///{(tmp_path / 'data' / 'ibvap.db').as_posix()}"
@@ -243,7 +244,7 @@ def test_migration_index_parity_with_metadata() -> None:
     assert set(_migration_index_names()) == meta_names
 
 
-def test_upgrade_head_on_fresh_sqlite(tmp_path) -> None:
+def test_upgrade_head_on_fresh_sqlite(tmp_path: pathlib.Path) -> None:
     import subprocess
 
     db_file = tmp_path / "mig_head.db"

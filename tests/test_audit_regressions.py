@@ -8,11 +8,11 @@ import pytest
 
 from ibvap.api.routes.events import get_events
 from ibvap.core.model_manager import ModelDownloadManager
-from ibvap.core.probe import _redact_error
+from ibvap.core.probe import _redact_error  # pyright: ignore[reportPrivateUsage]
 from ibvap.core.ssrf import SSRFError, check_http_redirect
 from ibvap.core.upload import validate_filename
 from ibvap.events.outbox import clear_all, transactional_write
-from ibvap.services.stream_worker import _connect_endpoint
+from ibvap.services.stream_worker import _connect_endpoint  # pyright: ignore[reportPrivateUsage]
 
 
 def test_probe_error_redacts_embedded_credentials() -> None:
@@ -24,14 +24,14 @@ def test_probe_error_redacts_embedded_credentials() -> None:
 
 
 def test_connect_endpoint_uses_pinned_ip_when_raw_overridden() -> None:
-    cam = {
+    cam: dict[str, object] = {
         "id": "cam-1",
         "endpoint": "http://cam.local:8080/video",
         "_raw_endpoint": "http://cam.local:8080/video",
         "_enc": {},
     }
     pinned = "http://10.0.0.42:8080/video"
-    resolved = _connect_endpoint({**cam, "endpoint": pinned, "_raw_endpoint": pinned})
+    resolved = _connect_endpoint({**cam, "endpoint": pinned, "_raw_endpoint": pinned})  # pyright: ignore[reportArgumentType]
     assert resolved == pinned
 
 
@@ -85,7 +85,7 @@ async def test_events_exclude_types_filters_before_limit() -> None:
 def test_match_vehicle_track_ignores_person_tracks() -> None:
     from types import SimpleNamespace
 
-    from ibvap.core.ocr_worker import _match_vehicle_track
+    from ibvap.core.ocr_worker import _match_vehicle_track  # pyright: ignore[reportPrivateUsage]
 
     person_track = SimpleNamespace(track_id=1, class_name="person", bbox_norm=(0.1, 0.1, 0.5, 0.5))
     car_track = SimpleNamespace(track_id=2, class_name="car", bbox_norm=(0.12, 0.12, 0.48, 0.48))

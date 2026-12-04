@@ -13,7 +13,7 @@ def test_models_import_and_tables() -> None:
 
 
 def test_uuid_generation() -> None:
-    from ibvap.models import _uuid7
+    from ibvap.models import _uuid7  # pyright: ignore[reportPrivateUsage]
 
     a = _uuid7()
     b = _uuid7()

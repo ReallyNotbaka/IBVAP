@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections.abc import Sequence
+from typing import Any, cast
 
 import cv2
 import numpy as np
@@ -13,12 +15,14 @@ from ibvap.core.pipeline import MiniPipeline
 from ibvap.core.zone_engine import Zone
 from ibvap.events.outbox import clear_all, list_events
 
+approx = cast("Any", pytest.approx)  # pyright: ignore[reportUnknownMemberType]
+
 
 def test_pipeline_synthetic_frames_create_one_event() -> None:
     clear_all()
     pipe = MiniPipeline(camera_id="cam-test-1", stream_epoch=0, detector=MockPersonDetector())
     # feed 30 synthetic frames - mock detector will fire between 5-20 and intrusion at central zone
-    events = []
+    events: list[dict[str, Any]] = []
     for i in range(30):
         frame = np.zeros((480, 640, 3), dtype=np.uint8)
         # put moving white avatar to ensure mean >0 for some frames
@@ -49,7 +53,8 @@ def test_pipeline_from_real_video_file() -> None:
     tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)  # noqa: SIM115
     tmp.close()
     try:
-        fourcc = cv2.VideoWriter_fourcc(*"mp4v")  # type: ignore[attr-defined]
+        cv2_mod: Any = cv2
+        fourcc = cv2_mod.VideoWriter_fourcc(*"mp4v")
         writer = cv2.VideoWriter(tmp.name, fourcc, 10.0, (640, 480))
         for i in range(16):
             frame = np.zeros((480, 640, 3), dtype=np.uint8)
@@ -145,7 +150,7 @@ def test_pipeline_line_tripwire_exit_and_intruder_cleanup() -> None:
         cv2.rectangle(frame, (x, 100), (x + 60, 250), (255, 255, 255), -1)
         pipe.process_frame(frame)
 
-    assert len(pipe._active_line_intruders) >= 1
+    assert len(pipe._active_line_intruders) >= 1  # pyright: ignore[reportPrivateUsage]
 
     # Feed 35 empty frames so track ages out and terminates (max_age=30)
     for _ in range(35):
@@ -153,8 +158,8 @@ def test_pipeline_line_tripwire_exit_and_intruder_cleanup() -> None:
         pipe.process_frame(empty)
 
     # _active_line_intruders MUST be empty after track termination (no leak)
-    assert len(pipe._active_line_intruders) == 0, (
-        f"Expected active line intruders to be empty, got {pipe._active_line_intruders}"
+    assert len(pipe._active_line_intruders) == 0, (  # pyright: ignore[reportPrivateUsage]
+        f"Expected active line intruders to be empty, got {pipe._active_line_intruders}"  # pyright: ignore[reportPrivateUsage]
     )
 
     events = list_events()
@@ -170,7 +175,7 @@ class _EmptyDetector:
     runtime = "cpu"
     input_size = 640
 
-    def detect(self, frame: np.ndarray, frame_id: int) -> list:
+    def detect(self, frame: np.ndarray, frame_id: int) -> list[Any]:
         return []
 
 
@@ -180,7 +185,7 @@ class _OverlappingPersonDetector:
     model_id = "yolo26n-stub"
     runtime = "cpu"
 
-    def detect(self, frame: np.ndarray, frame_id: int) -> list:
+    def detect(self, frame: np.ndarray, frame_id: int) -> list[Any]:
         from ibvap.core.detector import Detection
 
         return [
@@ -265,7 +270,7 @@ def test_project_person_box_from_face_geometry() -> None:
     # Face center horizontally inside the projected body, face top below body top
     assert x1 < 0.5485 < x2
     assert y1 < 0.357
-    assert body == pytest.approx((0.235, 0.0, 0.862, 1.0))
+    assert body == approx((0.235, 0.0, 0.862, 1.0))
 
 
 def test_orphan_face_creates_person_track() -> None:
@@ -435,11 +440,11 @@ class _ScriptedDetector:
     runtime = "cpu"
     input_size = 640
 
-    def __init__(self, script: list) -> None:
+    def __init__(self, script: Sequence[tuple[float, float, float, float] | None]) -> None:
         self.script = script
         self.i = 0
 
-    def detect(self, frame: np.ndarray, frame_id: int) -> list:
+    def detect(self, frame: np.ndarray, frame_id: int) -> list[Any]:
         from ibvap.core.detector import Detection
 
         box = self.script[min(self.i, len(self.script) - 1)]
@@ -588,7 +593,7 @@ def test_pipeline_warmup_never_raises() -> None:
     """A broken model must not kill worker start; warmup degrades silently."""
 
     class ExplodingDetector:
-        def detect(self, frame: np.ndarray) -> list:
+        def detect(self, frame: np.ndarray) -> list[Any]:
             raise RuntimeError("YuNet exploded")
 
     from ibvap.core.face import FaceDetector
@@ -634,7 +639,7 @@ def test_bystander_near_critical_target_never_marked_critical() -> None:
             self.script = script
             self.idx = 0
 
-        def detect(self, frame: np.ndarray, frame_id: int) -> list:
+        def detect(self, frame: np.ndarray, frame_id: int) -> list[Any]:
             boxes = self.script[min(self.idx, len(self.script) - 1)]
             self.idx += 1
             return [
@@ -696,6 +701,7 @@ def test_bystander_near_critical_target_never_marked_critical() -> None:
                 f"Step {step}: Multiple critical tracks detected: {[(t.track_id, t.identity) for t in crit_tracks]}"
             )
             if crit_tracks:
+                assert crit_tracks[0].identity is not None
                 assert crit_tracks[0].identity["entry_id"] == "crit-target-A"
 
         # Final check: Exactly 2 people active in scene (A and B), but only A is critical
@@ -741,7 +747,7 @@ def test_bystander_near_critical_with_occlusion_and_miss_never_causes_two_critic
             self.script = script
             self.idx = 0
 
-        def detect(self, frame: np.ndarray, frame_id: int) -> list:
+        def detect(self, frame: np.ndarray, frame_id: int) -> list[Any]:
             boxes = self.script[min(self.idx, len(self.script) - 1)]
             self.idx += 1
             return [
@@ -804,6 +810,7 @@ def test_bystander_near_critical_with_occlusion_and_miss_never_causes_two_critic
                 f"Step {step}: Multiple critical tracks detected: {[(t.track_id, t.identity) for t in crit_tracks]}"
             )
             if crit_tracks:
+                assert crit_tracks[0].identity is not None
                 assert crit_tracks[0].identity["entry_id"] == "crit-target-A"
 
         # Step 3 check: Both A and B are active, but ONLY A is critical!
@@ -849,7 +856,7 @@ def test_bystander_walks_in_front_crossover_never_marks_bystander_critical() -> 
             self.script = script
             self.idx = 0
 
-        def detect(self, frame: np.ndarray, frame_id: int) -> list:
+        def detect(self, frame: np.ndarray, frame_id: int) -> list[Any]:
             boxes = self.script[min(self.idx, len(self.script) - 1)]
             self.idx += 1
             return [
@@ -926,6 +933,7 @@ def test_bystander_walks_in_front_crossover_never_marks_bystander_critical() -> 
                 f"Step {step}: Multiple critical tracks detected: {[(t.track_id, t.identity) for t in crit_tracks]}"
             )
             if crit_tracks:
+                assert crit_tracks[0].identity is not None
                 assert crit_tracks[0].identity["entry_id"] == "crit-target-A"
 
         # Final check: Exactly 2 people active, ONLY Target A is critical

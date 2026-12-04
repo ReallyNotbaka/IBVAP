@@ -54,9 +54,9 @@ class TestThreadSafeDetectorHandle:
 
         stop_event = threading.Event()
         inference_count = [0]
-        errors = []
+        errors: list[Exception] = []
 
-        def worker(w_id: int):
+        def worker(w_id: int) -> None:
             while not stop_event.is_set():
                 try:
                     with handle.acquire() as det:
@@ -109,7 +109,7 @@ def test_warmup_shared_detector_initializes_handle() -> None:
     """App boot warmup must leave the shared YOLO handle ready (no per-camera load)."""
     import ibvap.core.model_manager as mm
 
-    mm._GLOBAL_DETECTOR_HANDLE = None
+    mm._GLOBAL_DETECTOR_HANDLE = None  # pyright: ignore[reportPrivateUsage]
     try:
         handle = mm.warmup_shared_detector()
         assert handle is not None
@@ -117,4 +117,4 @@ def test_warmup_shared_detector_initializes_handle() -> None:
             dets = det.detect(np.zeros((64, 64, 3), dtype=np.uint8), 0)
             assert isinstance(dets, list)
     finally:
-        mm._GLOBAL_DETECTOR_HANDLE = None
+        mm._GLOBAL_DETECTOR_HANDLE = None  # pyright: ignore[reportPrivateUsage]

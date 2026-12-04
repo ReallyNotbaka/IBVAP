@@ -13,20 +13,20 @@ from __future__ import annotations
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
 from ibvap.api.routes.cameras import (
-    _CAMERAS,
-    _FRAME_VERSIONS,
-    _HEALTH,
-    _OBSERVATIONS,
-    _WORKERS,
-    _camera_worker,
-    _start_camera_worker,
+    _CAMERAS,  # pyright: ignore[reportPrivateUsage]
+    _FRAME_VERSIONS,  # pyright: ignore[reportPrivateUsage]
+    _HEALTH,  # pyright: ignore[reportPrivateUsage]
+    _OBSERVATIONS,  # pyright: ignore[reportPrivateUsage]
+    _WORKERS,  # pyright: ignore[reportPrivateUsage]
+    _camera_worker,  # pyright: ignore[reportPrivateUsage]
+    _start_camera_worker,  # pyright: ignore[reportPrivateUsage]
     camera_stream,
 )
 from ibvap.core.pipeline import MiniPipeline
@@ -165,7 +165,12 @@ async def test_camera_stream_delivers_mjpeg_with_headers() -> None:
     frames_received = 0
     t0 = time.time()
     async for chunk in resp.body_iterator:
-        if b"--frame\r\n" in chunk:
+        chunk_bytes = (
+            chunk.encode("utf-8")
+            if isinstance(chunk, str)
+            else (chunk if isinstance(chunk, (bytes, bytearray)) else bytes(chunk))
+        )
+        if b"--frame\r\n" in chunk_bytes:
             frames_received += 1
         if time.time() - t0 > 1.2 or frames_received >= 8:
             break
@@ -292,14 +297,15 @@ def test_seek_while_paused_is_preserved(api_client: TestClient) -> None:
     )
     assert resp.status_code == 201, resp.text
     cam_id = resp.json()["id"]
+    approx = cast("Any", pytest.approx)  # pyright: ignore[reportUnknownMemberType]
     try:
-        assert wait_until(lambda: C._PLAYBACK.get(cam_id, {}).get("position_seconds", 0) > 0.5, timeout_s=5.0)
+        assert wait_until(lambda: C._PLAYBACK.get(cam_id, {}).get("position_seconds", 0) > 0.5, timeout_s=5.0)  # pyright: ignore[reportPrivateUsage]
         assert c.post(f"/api/v1/cameras/{cam_id}/playback/pause").status_code == 200
         target = 1.5
         assert c.post(f"/api/v1/cameras/{cam_id}/playback/seek", json={"position_seconds": target}).status_code == 200
         time.sleep(0.2)  # let the paused loop iterate (it pops seek_to when buggy)
-        assert C._PLAYBACK[cam_id].get("seek_to") == pytest.approx(target)
+        assert C._PLAYBACK[cam_id].get("seek_to") == approx(target)  # pyright: ignore[reportPrivateUsage]
         assert c.post(f"/api/v1/cameras/{cam_id}/playback/resume").status_code == 200
-        assert wait_until(lambda: "seek_to" not in C._PLAYBACK.get(cam_id, {}), timeout_s=3.0)
+        assert wait_until(lambda: "seek_to" not in C._PLAYBACK.get(cam_id, {}), timeout_s=3.0)  # pyright: ignore[reportPrivateUsage]
     finally:
         c.delete(f"/api/v1/cameras/{cam_id}")

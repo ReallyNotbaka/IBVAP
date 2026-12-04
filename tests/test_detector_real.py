@@ -29,27 +29,27 @@ def mock_session_detector() -> ONNXDetectorProvider:
     """ONNXDetectorProvider with a mocked session — loads no model weights.
 
     Parsing/NMS/geometry unit tests use this and stay in the fast gate; only
-    ``slow``-marked tests touch the real models/yolo26n.onnx weights.
+    ``slow``-marked tests touch the real models/yolo26m.onnx weights.
     """
     detector = object.__new__(ONNXDetectorProvider)
-    detector._model_path = "models/yolo26n.onnx"
-    detector._conf_threshold = 0.48
-    detector._iou_threshold = 0.45
-    detector._input_size = 640
-    detector._model_id = "yolo26n"
-    detector._local = threading.local()
-    detector._inference_lock = threading.Lock()
-    detector._session = MagicMock()
-    detector._runtime = "cpu"
-    detector._input_name = "images"
-    detector._output_name = "output0"
+    detector._model_path = "models/yolo26m.onnx"  # pyright: ignore[reportPrivateUsage]
+    detector._conf_threshold = 0.48  # pyright: ignore[reportPrivateUsage]
+    detector._iou_threshold = 0.45  # pyright: ignore[reportPrivateUsage]
+    detector._input_size = 640  # pyright: ignore[reportPrivateUsage]
+    detector._model_id = "yolo26m"  # pyright: ignore[reportPrivateUsage]
+    detector._local = threading.local()  # pyright: ignore[reportPrivateUsage]
+    detector._inference_lock = threading.Lock()  # pyright: ignore[reportPrivateUsage]
+    detector._session = MagicMock()  # pyright: ignore[reportPrivateUsage]
+    detector._runtime = "cpu"  # pyright: ignore[reportPrivateUsage]
+    detector._input_name = "images"  # pyright: ignore[reportPrivateUsage]
+    detector._output_name = "output0"  # pyright: ignore[reportPrivateUsage]
     return detector
 
 
 @pytest.mark.slow
 def test_onnx_detector_initialization_and_properties(shared_onnx_detector: ONNXDetectorProvider) -> None:
     detector = shared_onnx_detector
-    assert detector.model_id == "yolo26n"
+    assert detector.model_id == "yolo26m"
     assert detector.input_size == 640
     assert detector.runtime in ("directml", "cpu")
 
@@ -74,7 +74,7 @@ def test_onnx_detector_empty_frame_handling(shared_onnx_detector: ONNXDetectorPr
 def test_onnx_detector_preprocessing_letterbox(mock_session_detector: ONNXDetectorProvider) -> None:
     detector = mock_session_detector
     frame = np.zeros((480, 640, 3), dtype=np.uint8)
-    blob, scale, pad_x, pad_y = detector._preprocess(frame)
+    blob, scale, pad_x, pad_y = detector._preprocess(frame)  # pyright: ignore[reportPrivateUsage]
 
     assert blob.shape == (1, 3, 640, 640)
     assert blob.dtype == np.float32
@@ -115,8 +115,8 @@ def test_onnx_detector_simulated_detections_and_coordinate_bounds(
     mock_out[0, 3, 30] = 50.0
     mock_out[0, 5, 30] = 0.20  # bicycle class score (index 5 is class 1)
 
-    orig_run = detector._session.run
-    detector._session.run = MagicMock(return_value=[mock_out])
+    orig_run = detector._session.run  # pyright: ignore[reportPrivateUsage]
+    detector._session.run = MagicMock(return_value=[mock_out])  # pyright: ignore[reportPrivateUsage]
     try:
         frame = np.zeros((480, 640, 3), dtype=np.uint8)
         dets = detector.detect(frame, frame_id=1)
@@ -129,7 +129,7 @@ def test_onnx_detector_simulated_detections_and_coordinate_bounds(
 
         for d in dets:
             assert isinstance(d, Detection)
-            assert d.model_id == "yolo26n"
+            assert d.model_id == "yolo26m"
             assert d.runtime in ("directml", "cpu")
             x1, y1, x2, y2 = d.bbox_norm
             assert 0.0 <= x1 <= x2 <= 1.0
@@ -137,7 +137,7 @@ def test_onnx_detector_simulated_detections_and_coordinate_bounds(
             assert d.confidence >= 0.35
             assert d.class_id in SECURITY_CLASSES
     finally:
-        detector._session.run = orig_run
+        detector._session.run = orig_run  # pyright: ignore[reportPrivateUsage]
 
 
 @pytest.mark.slow
@@ -193,8 +193,8 @@ def test_onnx_detector_class_aware_nms_preserves_colocated_classes(
     mock_out[0, :4, 2] = [320.0, 320.0, 100.0, 200.0]
     mock_out[0, 6, 2] = 0.88
 
-    orig_run = detector._session.run
-    detector._session.run = MagicMock(return_value=[mock_out])
+    orig_run = detector._session.run  # pyright: ignore[reportPrivateUsage]
+    detector._session.run = MagicMock(return_value=[mock_out])  # pyright: ignore[reportPrivateUsage]
     try:
         frame = np.zeros((480, 640, 3), dtype=np.uint8)
         dets = detector.detect(frame, frame_id=1)
@@ -205,7 +205,7 @@ def test_onnx_detector_class_aware_nms_preserves_colocated_classes(
         assert classes.count("person") == 1
         assert classes.count("car") == 1
     finally:
-        detector._session.run = orig_run
+        detector._session.run = orig_run  # pyright: ignore[reportPrivateUsage]
 
 
 def test_onnx_detector_preprocessing_aspect_ratios_buffer_reuse(
@@ -216,21 +216,21 @@ def test_onnx_detector_preprocessing_aspect_ratios_buffer_reuse(
 
     # 1. 1080p landscape
     frame_1080 = np.ones((1080, 1920, 3), dtype=np.uint8) * 50
-    blob1, scale1, pad_x1, pad_y1 = detector._preprocess(frame_1080)
+    blob1, _scale1, pad_x1, pad_y1 = detector._preprocess(frame_1080)  # pyright: ignore[reportPrivateUsage]
     assert blob1.shape == (1, 3, 640, 640)
     assert pad_x1 == 0.0
     assert pad_y1 == 140.0
 
     # 2. 480p landscape
     frame_480 = np.ones((480, 640, 3), dtype=np.uint8) * 100
-    blob2, scale2, pad_x2, pad_y2 = detector._preprocess(frame_480)
+    blob2, _scale2, pad_x2, pad_y2 = detector._preprocess(frame_480)  # pyright: ignore[reportPrivateUsage]
     assert blob2.shape == (1, 3, 640, 640)
     assert pad_x2 == 0.0
     assert pad_y2 == 80.0
 
     # 3. Portrait 9:16
     frame_portrait = np.ones((1280, 720, 3), dtype=np.uint8) * 150
-    blob3, scale3, pad_x3, pad_y3 = detector._preprocess(frame_portrait)
+    blob3, _scale3, pad_x3, pad_y3 = detector._preprocess(frame_portrait)  # pyright: ignore[reportPrivateUsage]
     assert blob3.shape == (1, 3, 640, 640)
     assert pad_x3 == 140.0
     assert pad_y3 == 0.0

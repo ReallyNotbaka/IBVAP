@@ -30,7 +30,7 @@ def test_bootstrap_environment(tmp_path: Path) -> None:
     (root / ".env.example").write_text("IBVAP_DB__URL=sqlite+aiosqlite:///data/ibvap.db\n", encoding="utf-8")
     models_dir = root / "models"
     models_dir.mkdir()
-    (models_dir / "yolo26n.onnx").write_bytes(b"mock-yolo")
+    (models_dir / "yolo26m.onnx").write_bytes(b"mock-yolo")
 
     env_file = root / ".env"
     assert not env_file.exists()

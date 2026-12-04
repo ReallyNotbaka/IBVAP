@@ -18,7 +18,7 @@ from ibvap.core.watchlist import ThreatLevel, WatchlistEntry, get_watchlist_stor
 def test_client(tmp_path: Path):
     store = get_watchlist_store()
     store.storage_path = tmp_path / "watchlist.json"
-    store._entries.clear()
+    store._entries.clear()  # pyright: ignore[reportPrivateUsage]
 
     app = create_app()
     with TestClient(app) as client:
@@ -27,14 +27,14 @@ def test_client(tmp_path: Path):
         yield client
 
 
-def _create_synthetic_face_image() -> bytes:
+def _create_synthetic_face_image() -> bytes:  # pyright: ignore[reportUnusedFunction]
     # Create a 200x200 synthetic BGR image with high contrast gradient
     img = np.zeros((200, 200, 3), dtype=np.uint8)
     cv2.circle(img, (100, 100), 50, (200, 200, 200), -1)
     cv2.circle(img, (80, 85), 8, (50, 50, 50), -1)
     cv2.circle(img, (120, 85), 8, (50, 50, 50), -1)
     cv2.line(img, (80, 130), (120, 130), (50, 50, 50), 3)
-    ok, buf = cv2.imencode(".jpg", img)
+    _ok, buf = cv2.imencode(".jpg", img)
     return buf.tobytes()
 
 

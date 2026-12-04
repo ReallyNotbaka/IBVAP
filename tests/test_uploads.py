@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from pathlib import Path
+from typing import Any
+
 import cv2
 import pytest
 from fastapi.testclient import TestClient
@@ -19,7 +22,8 @@ def _real_mp4_bytes() -> bytes:
 
     with tempfile.TemporaryDirectory() as tmp:
         p = Path(tmp) / "clip.mp4"
-        writer = cv2.VideoWriter(str(p), cv2.VideoWriter_fourcc(*"mp4v"), 5.0, (64, 64))  # pyright: ignore[reportAttributeAccessIssue] # absent from cv2 stubs
+        cv2_mod: Any = cv2
+        writer = cv2_mod.VideoWriter(str(p), cv2_mod.VideoWriter_fourcc(*"mp4v"), 5.0, (64, 64))
         frame = np.zeros((64, 64, 3), dtype=np.uint8)
         writer.write(frame)
         writer.write(frame)
@@ -90,10 +94,10 @@ async def test_failed_read_leaves_no_orphan() -> None:
             raise RuntimeError("client disconnect")
 
     qdir = Path("data/quarantine")
-    before = set(qdir.iterdir()) if qdir.exists() else set()
+    before: set[Path] = set(qdir.iterdir()) if qdir.exists() else set()
     with pytest.raises(RuntimeError):
         await create_upload(file=Boom())  # type: ignore[arg-type]
-    after = set(qdir.iterdir()) if qdir.exists() else set()
+    after: set[Path] = set(qdir.iterdir()) if qdir.exists() else set()
     assert after == before
 
 
@@ -103,10 +107,11 @@ def test_upload_rejects_html_masquerading_as_mp4(api_client: TestClient) -> None
     assert resp.status_code == 400
 
 
-def test_video_footage_can_be_tested_and_saved(api_client: TestClient, tmp_path) -> None:
+def test_video_footage_can_be_tested_and_saved(api_client: TestClient, tmp_path: Path) -> None:
     c = api_client
     video_path = tmp_path / "test-footage.mp4"
-    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"mp4v"), 5.0, (64, 64))  # pyright: ignore[reportAttributeAccessIssue] # absent from cv2 stubs
+    cv2_mod: Any = cv2
+    writer = cv2_mod.VideoWriter(str(video_path), cv2_mod.VideoWriter_fourcc(*"mp4v"), 5.0, (64, 64))
     assert writer.isOpened()
     frame = 255 * __import__("numpy").ones((64, 64, 3), dtype="uint8")
     writer.write(frame)
