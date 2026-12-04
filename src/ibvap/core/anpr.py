@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 # Serializes PaddleOCR construction across worker threads: concurrent native
 # engine loads hard-crash some installs (observed 0xc0000139 under pytest).
 _PADDLE_INIT_LOCK = threading.Lock()
+_SHARED_PADDLE_CACHE: dict[tuple[int, str, str, str, str, str], tuple[threading.Lock, Any]] = {}
 DEFAULT_OCR_MODELS_DIR = Path("models/ocr")
 DEFAULT_DET_MODEL_NAME = "PP-OCRv6_medium_det"
 DEFAULT_REC_MODEL_NAME = "PP-OCRv6_medium_rec"
@@ -124,6 +125,7 @@ class PlateDetector:
         self.min_area_ratio = min_area_ratio
         self.max_area_ratio = max_area_ratio
         self._kernel_cache: dict[tuple[int, int], np.ndarray] = {}
+        self._clahe: cv2.CLAHE = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
 
     def _get_close_kernel(self, kw: int, kh: int) -> np.ndarray:
         key = (kw, kh)
@@ -154,18 +156,28 @@ class PlateDetector:
         if vehicle_crop.size == 0 or len(vehicle_crop.shape) < 2:
             return []
 
+        if crop_shape_h := vehicle_crop.shape[0]:
+            pass
+        del crop_shape_h
         h, w = vehicle_crop.shape[:2]
         if h < 20 or w < 35:
             return []
 
-        if len(vehicle_crop.shape) == 3 and vehicle_crop.shape[2] == 3:
-            gray = cv2.cvtColor(vehicle_crop, cv2.COLOR_BGR2GRAY)
-        elif len(vehicle_crop.shape) == 3 and vehicle_crop.shape[2] == 4:
-            gray = cv2.cvtColor(vehicle_crop, cv2.COLOR_BGRA2GRAY)
-        elif len(vehicle_crop.shape) == 3 and vehicle_crop.shape[2] == 1:
-            gray = vehicle_crop[:, :, 0]
+        work_crop = (
+            cv2.resize(vehicle_crop, (360, max(20, int(round(h * (360.0 / w))))), interpolation=cv2.INTER_AREA)
+            if w > 360
+            else vehicle_crop
+        )
+        h, w = work_crop.shape[:2]
+
+        if len(work_crop.shape) == 3 and work_crop.shape[2] == 3:
+            gray = cv2.cvtColor(work_crop, cv2.COLOR_BGR2GRAY)
+        elif len(work_crop.shape) == 3 and work_crop.shape[2] == 4:
+            gray = cv2.cvtColor(work_crop, cv2.COLOR_BGRA2GRAY)
+        elif len(work_crop.shape) == 3 and work_crop.shape[2] == 1:
+            gray = work_crop[:, :, 0]
         else:
-            gray = vehicle_crop
+            gray = work_crop
 
         # Enhance local contrast for a second pass on shadowed/high-glare medium+ crops
         blurred_raw = cv2.GaussianBlur(gray, (5, 5), 0)
@@ -179,8 +191,7 @@ class PlateDetector:
             if kw_fine != kw_primary:
                 passes.append((thresh_raw, kw_fine))
         if w >= 120 and h >= 80:
-            clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-            proc_gray = clahe.apply(gray)
+            proc_gray = self._clahe.apply(gray)
             blurred_clahe = cv2.GaussianBlur(proc_gray, (5, 5), 0)
             sobel_clahe = cv2.convertScaleAbs(cv2.Sobel(blurred_clahe, cv2.CV_16S, 1, 0, ksize=3))
             _, thresh_clahe = cv2.threshold(sobel_clahe, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
@@ -306,6 +317,10 @@ class OCRReader:
         self._paddle_last_error_at: float | None = None
         self._paddle_retry_after_s = 30.0
 
+    @property
+    def is_ready(self) -> bool:
+        return self._paddle_ocr is not None or self.ocr_engine is not None
+
     def check_quality(self, crop: np.ndarray) -> float:
         """Compute Laplacian blur variance as a sharpness/quality score."""
         if crop.size == 0 or len(crop.shape) < 2:
@@ -362,7 +377,13 @@ class OCRReader:
                             self._paddle_last_error_at = time.monotonic()
                         return []
 
-                    if local_dirs is not None or offline_mode:
+                    # Skip PaddleX's blocking 8-9s remote model-source ping unless explicitly enabled.
+                    os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
+                    if (
+                        local_dirs is not None
+                        or offline_mode
+                        or (os.environ.get("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK") == "True")
+                    ):
                         os.environ["PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK"] = "True"
                         for mod_name in ("paddlex.utils.flags", "paddlex.inference.utils.official_models"):
                             mod = sys.modules.get(mod_name)
@@ -372,28 +393,52 @@ class OCRReader:
 
                     from paddleocr import PaddleOCR  # pyright: ignore[reportMissingTypeStubs]
 
-                    if local_dirs is not None:
+                    is_real_paddle = getattr(PaddleOCR, "__module__", "").startswith("paddleocr")
+                    cache_key = (
+                        id(PaddleOCR),
+                        self.device,
+                        self.det_model_name,
+                        self.rec_model_name,
+                        str(local_dirs[0]) if local_dirs is not None else "",
+                        str(local_dirs[1]) if local_dirs is not None else "",
+                    )
+                    engine_cfg = {"intra_op_num_threads": 2, "inter_op_num_threads": 1}
+                    if is_real_paddle and cache_key in _SHARED_PADDLE_CACHE:
+                        shared_lock, shared_ocr = _SHARED_PADDLE_CACHE[cache_key]
+                        self._predict_lock = shared_lock
+                        self._paddle_ocr = shared_ocr
+                    elif local_dirs is not None:
                         det_dir, rec_dir = local_dirs
-                        self._paddle_ocr = PaddleOCR(
-                            text_detection_model_name=self.det_model_name,
-                            text_detection_model_dir=str(det_dir),
-                            text_recognition_model_name=self.rec_model_name,
-                            text_recognition_model_dir=str(rec_dir),
-                            engine="onnxruntime",
-                            device=self.device,
-                            use_doc_orientation_classify=False,
-                            use_doc_unwarping=False,
-                            use_textline_orientation=False,
-                        )
+                        paddle_kwargs: dict[str, Any] = {
+                            "text_detection_model_name": self.det_model_name,
+                            "text_detection_model_dir": str(det_dir),
+                            "text_recognition_model_name": self.rec_model_name,
+                            "text_recognition_model_dir": str(rec_dir),
+                            "engine": "onnxruntime",
+                            "device": self.device,
+                            "use_doc_orientation_classify": False,
+                            "use_doc_unwarping": False,
+                            "use_textline_orientation": False,
+                        }
+                        if is_real_paddle:
+                            paddle_kwargs["engine_config"] = engine_cfg
+                        self._paddle_ocr = PaddleOCR(**paddle_kwargs)
+                        if is_real_paddle:
+                            _SHARED_PADDLE_CACHE[cache_key] = (self._predict_lock, self._paddle_ocr)
                     else:
-                        self._paddle_ocr = PaddleOCR(
-                            lang="en",
-                            engine="onnxruntime",
-                            device=self.device,
-                            use_doc_orientation_classify=False,
-                            use_doc_unwarping=False,
-                            use_textline_orientation=False,
-                        )
+                        paddle_kwargs = {
+                            "lang": "en",
+                            "engine": "onnxruntime",
+                            "device": self.device,
+                            "use_doc_orientation_classify": False,
+                            "use_doc_unwarping": False,
+                            "use_textline_orientation": False,
+                        }
+                        if is_real_paddle:
+                            paddle_kwargs["engine_config"] = engine_cfg
+                        self._paddle_ocr = PaddleOCR(**paddle_kwargs)
+                        if is_real_paddle:
+                            _SHARED_PADDLE_CACHE[cache_key] = (self._predict_lock, self._paddle_ocr)
 
             with self._predict_lock:
                 # Upscale tiny plate crops and add border margin so edge glyphs are not clipped.
@@ -412,6 +457,13 @@ class OCRReader:
                         ocr_img,
                         (max(1, int(round(cw * scale))), max(1, int(round(ch * scale)))),
                         interpolation=cv2.INTER_CUBIC,
+                    )
+                elif max(ch, cw) > 480:
+                    scale = 480.0 / float(max(ch, cw))
+                    ocr_img = cv2.resize(
+                        ocr_img,
+                        (max(1, int(round(cw * scale))), max(1, int(round(ch * scale)))),
+                        interpolation=cv2.INTER_AREA,
                     )
                 pad = max(8, int(round(ocr_img.shape[0] * 0.14)))
                 border_val = [int(v) for v in np.median(ocr_img[0, :, :], axis=0)]
@@ -484,8 +536,12 @@ class OCRReader:
         except Exception as e:
             logger.warning("paddle_ocr_failed", extra={"error": str(e)[:200]})
             with self._predict_lock:
+                failed_ocr = self._paddle_ocr
                 self._paddle_ocr = None
                 self._paddle_last_error_at = time.monotonic()
+            for key, (_, cached_ocr) in list(_SHARED_PADDLE_CACHE.items()):
+                if cached_ocr is failed_ocr:
+                    _SHARED_PADDLE_CACHE.pop(key, None)
             return []
 
     @staticmethod
@@ -663,7 +719,9 @@ class ANPRPipeline:
         best_early_score = 0.0
 
         if boxes:
-            for box in boxes[:6]:
+            # Top 2 ranked contour candidates capture genuine plates without
+            # burning multi-core CPU OCR on 6 noise crops per vehicle.
+            for box in boxes[:2]:
                 x1_n, y1_n, x2_n, y2_n = box
                 bw_n = max(1e-4, x2_n - x1_n)
                 bh_n = max(1e-4, y2_n - y1_n)

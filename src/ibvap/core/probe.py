@@ -12,7 +12,6 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
-import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -24,12 +23,22 @@ import numpy as np
 
 from ibvap.core.credentials import build_authenticated_url
 from ibvap.core.ssrf import DEFAULT_POLICY, SSRFPolicy, pin_stream_url
+from ibvap.core.stream_diagnostics import (
+    LocalTlsTunnel,
+    auth_failed_message,
+    diagnose_tcp_tls_target,
+    format_stream_error,
+    has_auth_credentials,
+    is_auth_failure_error,
+    is_forbidden_error,
+    is_tls_or_schannel_failure,
+    probe_http_mjpeg_fallback,
+    redact_error_text,
+)
 
-_CRED_IN_TEXT_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+@")
 
-
-def _redact_error(exc: Exception) -> str:
-    return _CRED_IN_TEXT_RE.sub(r"\1***@", str(exc))
+def _redact_error(exc: Exception) -> str:  # pyright: ignore[reportUnusedFunction]  # imported in tests
+    return redact_error_text(exc)
 
 
 def normalize_mjpeg_url(url: str) -> str:
@@ -42,7 +51,11 @@ def normalize_mjpeg_url(url: str) -> str:
     try:
         parsed = urlparse(clean)
         path = parsed.path.lower().rstrip("/")
-        if parsed.port in (4747, 8080, 8000, 8081, 8082, 8008, 8888) and not path:
+        if (
+            parsed.scheme.lower() in ("http", "https")
+            and parsed.port in (4747, 8080, 8000, 8081, 8082, 8008, 8888)
+            and not path
+        ):
             return urlunparse(parsed._replace(path="/video"))
     except Exception:
         pass
@@ -62,6 +75,7 @@ class ProbeResult:
     duration_seconds: float | None
     is_valid: bool
     warnings: list[str]
+    resolved_endpoint: str | None = None
 
 
 @dataclass(frozen=True)
@@ -117,15 +131,19 @@ def probe_url(
     parsed_url = urlparse(url)
     if parsed_url.scheme.lower() in ("http", "https") and not policy.allow_redirects:
         opts["follow_redirects"] = "0"
+    scheme = parsed_url.scheme.lower()
+    if scheme in ("rtsp", "rtsps"):
+        opts["rtsp_transport"] = "tcp"
     path = parsed_url.path.lower().rstrip("/")
-    is_ip_webcam_mjpeg = (
+    is_ip_webcam_mjpeg = (scheme in ("http", "https", "mjpeg")) and (
         path in {"/video", "/videofeed", "/mjpegfeed"}
         or parsed_url.port in (4747, 8080)
-        or parsed_url.scheme == "mjpeg"
-        or path.endswith((".mjpg", ".mjpeg"))
+        or scheme == "mjpeg"
+        or path.endswith((".mjpg", ".mjpeg", "/mjpeg"))
     )
 
-    container = None
+    container: Any = None
+    tunnel: LocalTlsTunnel | None = None
     max_open_attempts = 3 if is_ip_webcam_mjpeg else 1
     for attempt in range(max_open_attempts):
         try:
@@ -138,26 +156,96 @@ def probe_url(
             )
             break
         except Exception as e:
-            err_lower = str(e).lower()
-            if any(tok in err_lower for tok in ("401", "403", "unauthorized", "forbidden", "authentication")):
-                raise ProbeError(
-                    "Camera authentication failed (check username and password)", code="auth_failed"
-                ) from e
-            # Only retry transient I/O / socket busy errors on phone streams
             av_mod: Any = av
             av_error: Any = getattr(av_mod, "error", None)
             invalid_data_err = getattr(av_error, "InvalidDataError", ConnectionResetError)
             eof_err = getattr(av_error, "EOFError", ConnectionResetError)
-            if attempt < max_open_attempts - 1 and isinstance(
-                e,
-                (invalid_data_err, eof_err, ConnectionResetError),
+            av_ffmpeg_err: type[BaseException] = getattr(av_error, "FFmpegError", OSError)
+            is_transport_err = isinstance(e, (OSError, av_ffmpeg_err))
+            has_creds = has_auth_credentials(auth)
+
+            # Retry transient I/O / socket busy errors on phone streams (but never retry 401/403).
+            if (
+                attempt < max_open_attempts - 1
+                and not is_auth_failure_error(e)
+                and isinstance(
+                    e,
+                    (invalid_data_err, eof_err, ConnectionResetError),
+                )
             ):
                 time.sleep(0.4)
                 continue
-            raise ProbeError(f"Failed to open: {_redact_error(e)}", code="open_failed") from e
+
+            if is_transport_err and scheme in ("http", "https"):
+                fallback = probe_http_mjpeg_fallback(
+                    clean_url=url,
+                    pinned_url=pinned_url,
+                    timeout=timeout,
+                    max_frames=max_frames,
+                    allow_redirects=policy.allow_redirects,
+                    auth=auth,
+                )
+                if fallback is not None:
+                    return fallback
+
+            if is_auth_failure_error(e):
+                raise ProbeError(
+                    auth_failed_message(has_creds, forbidden=is_forbidden_error(e)),
+                    code="auth_failed",
+                    stage="Authenticating",
+                ) from e
+
+            if is_transport_err and scheme == "rtsps" and is_tls_or_schannel_failure(e):
+                pinned_parsed = urlparse(pinned_url)
+                pinned_host = pinned_parsed.hostname or ""
+                remote_port = pinned_parsed.port or 322
+                tls_diag = diagnose_tcp_tls_target(
+                    pinned_host, remote_port, parsed_url.hostname or "", "rtsps", timeout=min(timeout, 2.0)
+                )
+                if tls_diag is not None:
+                    code, stage, safe_msg = tls_diag
+                    raise ProbeError(safe_msg, code=code, stage=stage) from e
+
+                # OpenSSL succeeded where Windows Schannel failed — tunnel via ephemeral 127.0.0.1 loopback.
+                tunnel = LocalTlsTunnel(
+                    pinned_host,
+                    remote_port,
+                    parsed_url.hostname or "",
+                    scheme="rtsps",
+                    timeout=timeout,
+                )
+                try:
+                    local_port = tunnel.start()
+                    tunnel_base = urlunparse(parsed_url._replace(scheme="rtsp", netloc=f"127.0.0.1:{local_port}"))
+                    tunnel_url = build_authenticated_url(tunnel_base, auth[0], auth[1]) if auth else tunnel_base
+                    container = av.open(tunnel_url, options=opts)
+                    break
+                except Exception as tunnel_exc:
+                    tunnel.close()
+                    tunnel = None
+                    code, stage, safe_msg = format_stream_error(tunnel_exc, url, has_auth=has_creds)
+                    raise ProbeError(safe_msg, code=code, stage=stage) from tunnel_exc
+
+            if is_transport_err and scheme in ("rtsp", "rtsps"):
+                pinned_parsed = urlparse(pinned_url)
+                tcp_diag = diagnose_tcp_tls_target(
+                    pinned_parsed.hostname or "",
+                    pinned_parsed.port or (322 if scheme == "rtsps" else 554),
+                    parsed_url.hostname or "",
+                    scheme,
+                    timeout=min(timeout, 2.0),
+                )
+                if tcp_diag is not None:
+                    code, stage, safe_msg = tcp_diag
+                    raise ProbeError(safe_msg, code=code, stage=stage) from e
+
+            code, stage, safe_msg = format_stream_error(e, url, has_auth=has_creds)
+            raise ProbeError(safe_msg, code=code, stage=stage) from e
 
     if container is None:
-        raise ProbeError("Failed to open container", code="open_failed")
+        if tunnel is not None:
+            tunnel.close()
+        raise ProbeError("Failed to open stream container", code="open_failed", stage="Connecting")
 
     try:
         # Use context manager? av.Container supports closing
@@ -262,9 +350,13 @@ def probe_url(
     finally:
         with contextlib.suppress(Exception):
             container.close()
+        if tunnel is not None:
+            with contextlib.suppress(Exception):
+                tunnel.close()
 
 
 class ProbeError(RuntimeError):
-    def __init__(self, msg: str, code: str) -> None:
+    def __init__(self, msg: str, code: str, stage: str = "Inspecting stream") -> None:
         super().__init__(msg)
         self.code = code
+        self.stage = stage

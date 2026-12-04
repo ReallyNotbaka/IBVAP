@@ -17,7 +17,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
 from pathlib import Path
 from typing import Any, cast
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
 import av
 import cv2
@@ -28,6 +28,7 @@ from ibvap.config import Settings
 from ibvap.core.anpr import ANPRPipeline, get_sightings_store
 from ibvap.core.camera_state import CameraState, CameraStateMachine
 from ibvap.core.credentials import build_authenticated_url, decrypt_secret
+from ibvap.core.dispatcher import get_settings
 from ibvap.core.jail import (
     clean_file_path,
     file_jail_roots,
@@ -42,10 +43,15 @@ from ibvap.core.ocr_worker import (
 from ibvap.core.pipeline import MiniPipeline, attach_frame_evidence
 from ibvap.core.probe import normalize_mjpeg_url
 from ibvap.core.ssrf import (
-    DEFAULT_ALLOWED_PORTS,
     SSRFError,
     SSRFPolicy,
     pin_stream_url,
+)
+from ibvap.core.stream_diagnostics import (
+    LocalTlsTunnel,
+    is_auth_failure_error,
+    is_tls_or_schannel_failure,
+    iter_http_mjpeg_jpegs,
 )
 from ibvap.core.watchlist import get_watchlist_store
 from ibvap.core.zone_engine import DEFAULT_ZONE, Zone
@@ -55,6 +61,7 @@ _AV_ERROR: Any = getattr(_AV, "error", None)
 _AV_EOF_ERROR: type[BaseException] = getattr(_AV_ERROR, "EOFError", EOFError)
 _AV_INVALID_DATA_ERROR: type[BaseException] = getattr(_AV_ERROR, "InvalidDataError", ValueError)
 _AV_CORRUPT_DATA_ERROR: type[BaseException] = getattr(_AV_ERROR, "CorruptDataError", ValueError)
+_AV_FFMPEG_ERROR: type[BaseException] = getattr(_AV_ERROR, "FFmpegError", OSError)
 
 if sys.platform == "win32":
     with contextlib.suppress(Exception):
@@ -86,6 +93,7 @@ _STREAM_SUBSCRIBERS: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Even
 _STREAM_SUBSCRIBERS_LOCK = threading.Lock()
 
 _OBSERVATIONS: dict[str, dict[str, Any]] = {}
+_LAST_FRAME_TS: dict[str, float] = {}
 _ACTIVE_PIPELINES: dict[str, MiniPipeline] = {}
 _PLAYBACK: dict[str, dict[str, Any]] = {}
 _PLAYBACK_LOCK = threading.Lock()
@@ -202,7 +210,7 @@ def _policy_from_request(allowlist: list[str] | None) -> SSRFPolicy:
     return SSRFPolicy(
         allowed_schemes=frozenset({"rtsp", "rtsps", "http", "https"}),
         allowed_hosts=None,
-        allowed_ports=DEFAULT_ALLOWED_PORTS,
+        allowed_ports=frozenset(get_settings().allowed_stream_ports),
         site_cidr_allowlist=tuple(nets),
     )
 
@@ -237,6 +245,40 @@ def _resync_epoch_if_bumped(
     plate_cache["plates"] = []
     plate_cache["at_mono"] = 0.0
     return True
+
+
+def _jpeg_width(data: bytes | bytearray) -> int:
+    """Read pixel width from JPEG SOF0/SOF2 header in microseconds (0 if unknown)."""
+    mv = memoryview(data)
+    n = len(mv)
+    if n < 12 or mv[0] != 0xFF or mv[1] != 0xD8:
+        return 0
+    i = 2
+    while i + 8 < n:
+        if mv[i] != 0xFF:
+            i += 1
+            continue
+        while i < n and mv[i] == 0xFF:
+            i += 1
+        if i >= n:
+            break
+        marker = mv[i]
+        i += 1
+        if marker in (0xD9, 0xDA):
+            break
+        if marker == 0x00 or (0xD0 <= marker <= 0xD7) or marker == 0x01:
+            continue
+        if marker in (0xC0, 0xC1, 0xC2):
+            if i + 7 < n:
+                return (mv[i + 5] << 8) | mv[i + 6]
+            break
+        if i + 1 >= n:
+            break
+        seg_len = (mv[i] << 8) | mv[i + 1]
+        if seg_len < 2:
+            break
+        i += seg_len
+    return 0
 
 
 def _drain_ocr_futures(
@@ -276,7 +318,8 @@ def _drain_ocr_futures(
                     future._ocr_submitted_mono = now_mono  # type: ignore[attr-defined]
                 submitted = now_mono
             age = now_mono - submitted
-            if age >= timeout:
+            item_timeout = float(getattr(future, "_ocr_timeout_s", timeout))
+            if age >= item_timeout:
                 with contextlib.suppress(Exception):
                     future.cancel()
                 timeouts += 1
@@ -312,23 +355,27 @@ def _notify_stream_subscribers(camera_id: str) -> None:
                     _STREAM_SUBSCRIBERS.pop(camera_id, None)
 
 
-def _connect_endpoint(cam: dict[str, Any]) -> str:
-    endpoint = str(cam.get("_raw_endpoint") or cam["endpoint"])
+def _decrypt_camera_auth(cam: dict[str, Any]) -> tuple[str | None, str | None] | None:
     enc: dict[str, Any] = cam.get("_enc") or {}
     if not enc.get("username") and not enc.get("password"):
-        return endpoint
+        return None
     try:
         user = decrypt_secret(enc["username"]) if enc.get("username") else None
-        # dict.get types as Any|None; _enc tokens are str — assert to narrow.
-        # A non-str token raises here exactly as decrypt_secret would, into the
-        # same handler below (endpoint without credentials).
         raw_pw = enc.get("password")
         assert raw_pw is None or isinstance(raw_pw, str)
         pw = decrypt_secret(raw_pw) if raw_pw else None
     except Exception as e:
         logger.warning("camera_credential_unavailable", camera_id=cam.get("id"), error=str(e)[:120])
+        return None
+    return (user, pw)
+
+
+def _connect_endpoint(cam: dict[str, Any]) -> str:
+    endpoint = str(cam.get("_raw_endpoint") or cam["endpoint"])
+    creds = _decrypt_camera_auth(cam)
+    if creds is None:
         return endpoint
-    return build_authenticated_url(endpoint, user, pw)
+    return build_authenticated_url(endpoint, creds[0], creds[1])
 
 
 def _camera_worker(camera_id: str, stop: threading.Event) -> None:
@@ -382,11 +429,11 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
     _ACTIVE_PIPELINES[camera_id] = pipeline
 
     anpr = ANPRPipeline()
-    night_detector = NightDetector(temporal_seconds=0.0)
+    night_detector = NightDetector(temporal_seconds=3.0)
     condition = _FRAME_CONDITIONS.setdefault(camera_id, threading.Condition())
     frame_number = 0
 
-    analysis_frame: np.ndarray | None = None
+    analysis_frame: bytes | np.ndarray | None = None
     analysis_lock = threading.Lock()
     analysis_ready = threading.Event()
     analysis_reset = threading.Event()
@@ -525,10 +572,24 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                 continue
             analysis_ready.clear()
             with analysis_lock:
-                current = analysis_frame
+                raw_or_img = analysis_frame
                 analysis_frame = None
-            if current is None:
+            if raw_or_img is None:
                 continue
+            raw_jpeg_bytes: bytes | bytearray | None = None
+            decode_flag = cv2.IMREAD_COLOR
+            if isinstance(raw_or_img, (bytes, bytearray)):
+                raw_jpeg_bytes = raw_or_img
+                decode_flag = cv2.IMREAD_REDUCED_COLOR_2 if _jpeg_width(raw_jpeg_bytes) >= 1200 else cv2.IMREAD_COLOR
+                buf_np = np.frombuffer(raw_jpeg_bytes, dtype=np.uint8)
+                decoded_frame = cast("np.ndarray | None", cv2.imdecode(buf_np, decode_flag))
+                if (decoded_frame is None or decoded_frame.size == 0) and decode_flag != cv2.IMREAD_COLOR:
+                    decoded_frame = cast("np.ndarray | None", cv2.imdecode(buf_np, cv2.IMREAD_COLOR))
+                if decoded_frame is None or decoded_frame.size == 0:
+                    continue
+                current: np.ndarray = decoded_frame
+            else:
+                current = raw_or_img
 
             try:
                 if analysis_reset.is_set():
@@ -564,9 +625,9 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                     last_night_time = 0.0
                     last_night_alert_ts = 0.0
 
-                # Non-blocking drain: done resolve, wedged-by-age reaped+counted,
-                # young-pending retained. Never stalls analyze() on OCR latency.
-                completed_results, wedged = _drain_ocr_futures(pending_ocr, timeout=5.0)
+                # Non-blocking drain: allow cold PaddleOCR import/init (~5-6s) to finish without spurious timeout.
+                ocr_timeout = 5.0 if anpr.ocr.is_ready else 15.0
+                completed_results, wedged = _drain_ocr_futures(pending_ocr, timeout=ocr_timeout)
                 ocr_timeouts += wedged
                 if completed_results:
                     plate_cache["detections"] = [item for detections, _ in completed_results for item in detections]
@@ -625,7 +686,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
 
                 h_c, w_c = current.shape[:2]
                 anpr_frame_number += 1
-                run_ocr = anpr_frame_number % 3 == 1
+                run_ocr = (anpr_frame_number % 6 == 1) and not pending_ocr
                 plate_detections: list[dict[str, Any]] = []
                 if run_ocr and pipeline.last_detections:
                     vehicle_detections = [
@@ -648,19 +709,39 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                                     * (item["bbox_norm"][3] - item["bbox_norm"][1]),
                                 ),
                                 reverse=True,
-                            )[:3]
+                            )[:2]
                         }
                         track_hits = {track.track_id: track.hits for track in pipeline.last_tracks}
                         now_mono_ocr = time.monotonic()
+                        ocr_source = current
+                        decoded_full_ocr = False
                         for detection in vehicle_detections:
-                            if id(detection) not in ocr_detection_ids:
+                            if id(detection) not in ocr_detection_ids or pending_ocr:
                                 continue
+                            vehicle_id = matched_ids[id(detection)]
                             x1, y1, x2, y2 = detection["bbox_norm"]
-                            crop = current[int(y1 * h_c) : int(y2 * h_c), int(x1 * w_c) : int(x2 * w_c)]
-                            if crop.size == 0 or crop.shape[0] < 20 or crop.shape[1] < 35:
+                            if vehicle_id != 0:
+                                throttle_key: int | tuple[int, float, float] = vehicle_id
+                            else:
+                                throttle_key = (0, round((x1 + x2) / 2, 2), round((y1 + y2) / 2, 2))
+                            cooldown_s = 2.5 if (vehicle_id != 0 and vehicle_id in track_plates) else 1.2
+                            ocr_due = now_mono_ocr - ocr_last_submitted.get(throttle_key, 0.0) >= cooldown_s
+                            track_ready = track_hits.get(vehicle_id, 0) >= 2
+                            if not (track_ready and ocr_due):
+                                continue
+                            if not decoded_full_ocr and raw_jpeg_bytes is not None and decode_flag != cv2.IMREAD_COLOR:
+                                decoded_full_ocr = True
+                                full_img = cast(
+                                    "np.ndarray | None",
+                                    cv2.imdecode(np.frombuffer(raw_jpeg_bytes, dtype=np.uint8), cv2.IMREAD_COLOR),
+                                )
+                                if full_img is not None and full_img.size > 0:
+                                    ocr_source = full_img
+                            oh_c, ow_c = ocr_source.shape[:2]
+                            crop = ocr_source[int(y1 * oh_c) : int(y2 * oh_c), int(x1 * ow_c) : int(x2 * ow_c)]
+                            if crop.size == 0 or crop.shape[0] < 36 or crop.shape[1] < 75:
                                 continue
                             vehicle_plate_detections: list[dict[str, Any]] = []
-                            vehicle_id = matched_ids[id(detection)]
                             crop_plate_boxes = anpr.detector.detect(crop)
                             # Task 3: no blind full-vehicle fallback. OCRing bumper/
                             # grille texture hallucinates plates; empty boxes means
@@ -680,14 +761,8 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                                         "text": track_plates.get(vehicle_id),
                                     }
                                 )
-                            if vehicle_id != 0:
-                                throttle_key: int | tuple[int, float, float] = vehicle_id
-                            else:
-                                throttle_key = (0, round((x1 + x2) / 2, 2), round((y1 + y2) / 2, 2))
-                            cooldown_s = 1.8 if (vehicle_id != 0 and vehicle_id in track_plates) else 0.45
-                            ocr_due = now_mono_ocr - ocr_last_submitted.get(throttle_key, 0.0) >= cooldown_s
-                            track_ready = track_hits.get(vehicle_id, 0) >= 2
-                            if track_ready and ocr_due and len(pending_ocr) < 3 and crop_plate_boxes:
+                            if crop_plate_boxes:
+                                ocr_future_timeout = 15.0 if not anpr.ocr.is_ready else 5.0
                                 ocr_last_submitted[throttle_key] = now_mono_ocr
                                 ocr_future = ocr_executor.submit(
                                     recognize_vehicle,
@@ -701,10 +776,9 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                                     detection["class_name"],
                                     list(crop_plate_boxes),
                                 )
-                                # Per-future submit stamp for the age-based reaper in
-                                # _drain_ocr_futures (attribute dies with the future;
-                                # missing stamp defaults to age 0 = never reap).
+                                # Per-future submit stamp and cold-init budget for _drain_ocr_futures
                                 ocr_future._ocr_submitted_mono = now_mono_ocr  # type: ignore[attr-defined]
+                                ocr_future._ocr_timeout_s = ocr_future_timeout  # type: ignore[attr-defined]
                                 pending_ocr.append(ocr_future)
                             if vehicle_plate_detections:
                                 plate_detections.extend([d for d in vehicle_plate_detections if d.get("text")])
@@ -772,10 +846,15 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                     )
                 night = last_night_result
 
-                if not stop.is_set() and camera_id in _CAMERAS:
+                if (
+                    not stop.is_set()
+                    and camera_id in _CAMERAS
+                    and cam.get("desired_state") != "DISABLED"
+                    and cam.get("observed_state") != "DISABLED"
+                ):
                     _OBSERVATIONS[camera_id] = {
                         "runtime": getattr(pipeline, "runtime", getattr(pipeline.detector, "runtime", "cpu")),
-                        "active_model": getattr(pipeline, "model_id", "yolo26n"),
+                        "active_model": getattr(pipeline, "model_id", "yolo26m"),
                         "aspect_ratio": round(w_c / max(1, h_c), 4),
                         "frame_width": w_c,
                         "frame_height": h_c,
@@ -1032,12 +1111,14 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
     endpoint = normalize_mjpeg_url(str(cam.get("_raw_endpoint") or cam["endpoint"]))
     parsed_endpoint = urlparse(endpoint)
     path_lower = parsed_endpoint.path.lower().rstrip("/")
-    is_mjpeg_stream = (
+    is_http_scheme = parsed_endpoint.scheme in ("http", "https", "mjpeg")
+    is_mjpeg_stream = is_http_scheme and (
         path_lower in {"/video", "/videofeed", "/mjpegfeed"}
-        or parsed_endpoint.port in (4747, 8080, 8000, 8081, 8082, 8008, 8888)
+        or parsed_endpoint.port in (4747, 8080)
+        or parsed_endpoint.scheme == "mjpeg"
         or cam.get("source_type") == "smartphone_ip_webcam"
         or cam.get("protocol") == "mjpeg"
-        or (parsed_endpoint.scheme in ("http", "mjpeg") and path_lower.endswith((".mjpg", ".mjpeg")))
+        or path_lower.endswith((".mjpg", ".mjpeg", "/mjpeg"))
     )
 
     stream_opts: dict[str, str] = {
@@ -1070,29 +1151,153 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
     fps_window_count = 0
     measured_source_fps = 30.0
 
+    def _mark_stream_active() -> bool:
+        nonlocal reconnect_delay
+        cur_sm = _STATE_MACHINES.get(camera_id)
+        if stop.is_set() or (cur_sm and cur_sm.is_disabled()) or cam.get("desired_state") == "DISABLED":
+            return False
+        if cur_sm is not None and cur_sm.state == CameraState.RECONNECTING:
+            with contextlib.suppress(ValueError):
+                cur_sm.transition(CameraState.CONNECTING, reason="stream_reconnected", safe_message="Connecting")
+                cur_sm.transition(CameraState.STREAMING, reason="stream_reconnected", safe_message="Streaming")
+                cam["stream_epoch"] = cur_sm.stream_epoch
+        cam["observed_state"] = "STREAMING"
+        reconnect_delay = 0.3
+        return True
+
+    def _publish_jpeg_frame(clean_jpeg: bytes) -> None:
+        if (
+            not stop.is_set()
+            and camera_id in _CAMERAS
+            and cam.get("desired_state") != "DISABLED"
+            and cam.get("observed_state") != "DISABLED"
+        ):
+            with condition:
+                _FRAMES[camera_id] = clean_jpeg
+                _FRAME_VERSIONS[camera_id] = _FRAME_VERSIONS.get(camera_id, 0) + 1
+                condition.notify_all()
+            if _STREAM_CLIENT_COUNT.get(camera_id, 0) > 0:
+                _notify_stream_subscribers(camera_id)
+
+    def _tick_health(now_perf: float) -> None:
+        nonlocal measured_source_fps, fps_window_count, fps_window_start
+        fps_window_count += 1
+        if now_perf - fps_window_start >= 1.0:
+            measured_source_fps = round(fps_window_count / (now_perf - fps_window_start), 1)
+            fps_window_count = 0
+            fps_window_start = now_perf
+        now_wall = time.time()
+        if not stop.is_set() and camera_id in _CAMERAS:
+            _LAST_FRAME_TS[camera_id] = now_wall
+        _record_health_sample(
+            {
+                "_ts": now_wall,
+                "last_frame_age_ms": 0,
+                "source_fps": measured_source_fps,
+                "analysis_fps": round(last_analysis_fps or measured_source_fps, 1),
+                "inference_ms": round(last_inference_ms, 1),
+                "queue_drops": analysis_overwrites,
+                "ocr_timeouts": ocr_timeouts,
+                "decode_errors": decode_errors,
+                "reconnect_count": reconnect_count,
+                "stream_epoch": cam["stream_epoch"],
+            },
+            now_perf,
+        )
+
     while not stop.is_set():
         sm = _STATE_MACHINES.get(camera_id)
         if (sm and sm.is_disabled()) or cam.get("desired_state") == "DISABLED":
             break
         container: Any = None
+        tunnel: LocalTlsTunnel | None = None
         try:
             pinned_endpoint, _ = pin_stream_url(endpoint, stream_policy, timeout=2.0)
             conn_endpoint = _connect_endpoint({**cam, "endpoint": pinned_endpoint, "_raw_endpoint": pinned_endpoint})
-            container = _AV.open(conn_endpoint, **open_kwargs)
+            use_http_mjpeg_fallback = False
+            try:
+                container = _AV.open(conn_endpoint, **open_kwargs)
+            except Exception as open_exc:
+                is_transport_err = isinstance(open_exc, (OSError, _AV_FFMPEG_ERROR))
+                if (
+                    is_transport_err
+                    and is_http_scheme
+                    and (is_mjpeg_stream or is_tls_or_schannel_failure(open_exc) or is_auth_failure_error(open_exc))
+                ):
+                    use_http_mjpeg_fallback = True
+                elif is_transport_err and parsed_endpoint.scheme == "rtsps" and is_tls_or_schannel_failure(open_exc):
+                    pinned_parsed = urlparse(pinned_endpoint)
+                    orig_host = parsed_endpoint.hostname or ""
+                    tunnel = LocalTlsTunnel(
+                        pinned_parsed.hostname or "",
+                        pinned_parsed.port or 322,
+                        orig_host,
+                        scheme="rtsps",
+                        timeout=3.0,
+                    )
+                    local_port = tunnel.start()
+                    tunnel_base = urlunparse(
+                        (
+                            "rtsp",
+                            f"127.0.0.1:{local_port}",
+                            parsed_endpoint.path,
+                            parsed_endpoint.params,
+                            parsed_endpoint.query,
+                            parsed_endpoint.fragment,
+                        )
+                    )
+                    creds = _decrypt_camera_auth(cam)
+                    tunnel_ep = build_authenticated_url(tunnel_base, creds[0], creds[1]) if creds else tunnel_base
+                    container = _AV.open(tunnel_ep, **open_kwargs)
+                else:
+                    raise
+
+            if use_http_mjpeg_fallback:
+                orig_host = parsed_endpoint.hostname or ""
+                host_hdr = f"[{orig_host}]" if ":" in orig_host and not orig_host.startswith("[") else orig_host
+                if parsed_endpoint.port is not None:
+                    host_hdr = f"{host_hdr}:{parsed_endpoint.port}"
+                creds = _decrypt_camera_auth(cam)
+                activated = False
+                for clean_jpeg in iter_http_mjpeg_jpegs(
+                    pinned_endpoint,
+                    host_header=host_hdr,
+                    timeout=3.0,
+                    allow_redirects=stream_policy.allow_redirects,
+                    auth=creds,
+                ):
+                    if stop.is_set():
+                        break
+                    if not activated:
+                        if not _mark_stream_active():
+                            break
+                        activated = True
+                    _publish_jpeg_frame(clean_jpeg)
+                    with analysis_lock:
+                        if frame_number > 0 and analysis_frame is not None:
+                            analysis_overwrites += 1
+                            analysis_busy = True
+                        else:
+                            # Offload cv2.imdecode to analyze() so network capture never stalls live MJPEG streaming.
+                            analysis_frame = clean_jpeg
+                            analysis_busy = False
+                    if analysis_busy:
+                        frame_number += 1
+                        _tick_health(time.perf_counter())
+                        continue
+                    analysis_ready.set()
+                    frame_number += 1
+                    _tick_health(time.perf_counter())
+                if not activated:
+                    raise RuntimeError("No MJPEG frames received")
+                continue
+
             streams_iter: Any = container.streams
             stream: Any = next((s for s in streams_iter if s.type == "video"), None)
             if stream is None:
                 raise RuntimeError("No video stream")
-            sm = _STATE_MACHINES.get(camera_id)
-            if stop.is_set() or (sm and sm.is_disabled()) or cam.get("desired_state") == "DISABLED":
+            if not _mark_stream_active():
                 break
-            if sm is not None and sm.state == CameraState.RECONNECTING:
-                with contextlib.suppress(ValueError):
-                    sm.transition(CameraState.CONNECTING, reason="stream_reconnected", safe_message="Connecting")
-                    sm.transition(CameraState.STREAMING, reason="stream_reconnected", safe_message="Streaming")
-                    cam["stream_epoch"] = sm.stream_epoch
-            cam["observed_state"] = "STREAMING"
-            reconnect_delay = 0.3
 
             demux_iter: Any = container.demux(stream)
             for packet in demux_iter:
@@ -1109,13 +1314,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                         clean_jpeg = packet_bytes[soi_idx : eoi_idx + 2]
                         if len(clean_jpeg) > 100:
                             is_valid_jpeg = True
-                            if not stop.is_set() and camera_id in _CAMERAS:
-                                with condition:
-                                    _FRAMES[camera_id] = clean_jpeg
-                                    _FRAME_VERSIONS[camera_id] = _FRAME_VERSIONS.get(camera_id, 0) + 1
-                                    condition.notify_all()
-                                if _STREAM_CLIENT_COUNT.get(camera_id, 0) > 0:
-                                    _notify_stream_subscribers(camera_id)
+                            _publish_jpeg_frame(clean_jpeg)
 
                     # Fast-path for MJPEG: each packet is an independent JPEG keyframe.
                     # If the analysis thread is still busy with the previous frame, skip
@@ -1127,27 +1326,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                         if analysis_busy:
                             analysis_overwrites += 1
                             frame_number += 1
-                            fps_window_count += 1
-                            now_perf = time.perf_counter()
-                            if now_perf - fps_window_start >= 1.0:
-                                measured_source_fps = round(fps_window_count / (now_perf - fps_window_start), 1)
-                                fps_window_count = 0
-                                fps_window_start = now_perf
-                            _record_health_sample(
-                                {
-                                    "_ts": time.time(),
-                                    "last_frame_age_ms": 0,
-                                    "source_fps": measured_source_fps,
-                                    "analysis_fps": round(last_analysis_fps or measured_source_fps, 1),
-                                    "inference_ms": round(last_inference_ms, 1),
-                                    "queue_drops": analysis_overwrites,
-                                    "ocr_timeouts": ocr_timeouts,
-                                    "decode_errors": decode_errors,
-                                    "reconnect_count": reconnect_count,
-                                    "stream_epoch": cam["stream_epoch"],
-                                },
-                                now_perf,
-                            )
+                            _tick_health(time.perf_counter())
                             continue
 
                 try:
@@ -1173,28 +1352,7 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
                         analysis_frame = image
                     analysis_ready.set()
                     frame_number += 1
-                    fps_window_count += 1
-                    now_perf = time.perf_counter()
-                    if now_perf - fps_window_start >= 1.0:
-                        measured_source_fps = round(fps_window_count / (now_perf - fps_window_start), 1)
-                        fps_window_count = 0
-                        fps_window_start = now_perf
-
-                    _record_health_sample(
-                        {
-                            "_ts": time.time(),
-                            "last_frame_age_ms": 0,
-                            "source_fps": measured_source_fps,
-                            "analysis_fps": round(last_analysis_fps or measured_source_fps, 1),
-                            "inference_ms": round(last_inference_ms, 1),
-                            "queue_drops": analysis_overwrites,
-                            "ocr_timeouts": ocr_timeouts,
-                            "decode_errors": decode_errors,
-                            "reconnect_count": reconnect_count,
-                            "stream_epoch": cam["stream_epoch"],
-                        },
-                        now_perf,
-                    )
+                    _tick_health(time.perf_counter())
         except SSRFError as e:
             logger.error("stream_worker_ssrf_blocked", camera_id=camera_id, error=str(e))
             sm = _STATE_MACHINES.get(camera_id)
@@ -1234,6 +1392,9 @@ def _camera_worker(camera_id: str, stop: threading.Event) -> None:
             if container is not None:
                 with contextlib.suppress(Exception):
                     container.close()
+            if tunnel is not None:
+                with contextlib.suppress(Exception):
+                    tunnel.close()
     _shutdown_worker_threads()
 
 
@@ -1341,6 +1502,7 @@ STREAM_CLIENT_COUNT = _STREAM_CLIENT_COUNT
 STREAM_SUBSCRIBERS = _STREAM_SUBSCRIBERS
 STREAM_SUBSCRIBERS_LOCK = _STREAM_SUBSCRIBERS_LOCK
 OBSERVATIONS = _OBSERVATIONS
+LAST_FRAME_TS = _LAST_FRAME_TS
 ACTIVE_PIPELINES = _ACTIVE_PIPELINES
 PLAYBACK = _PLAYBACK
 PLAYBACK_LOCK = _PLAYBACK_LOCK
