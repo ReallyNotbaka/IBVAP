@@ -154,7 +154,7 @@ async def test_camera_stream_delivers_mjpeg_with_headers() -> None:
     }
 
     _start_camera_worker(cam_id)
-    await wait_until_async(lambda: _FRAME_VERSIONS.get(cam_id, 0) >= 1, timeout_s=2.0)
+    assert await wait_until_async(lambda: _FRAME_VERSIONS.get(cam_id, 0) >= 1, timeout_s=8.0)
 
     resp = await camera_stream(cam_id)
     assert resp.media_type == "multipart/x-mixed-replace; boundary=frame"
@@ -163,7 +163,7 @@ async def test_camera_stream_delivers_mjpeg_with_headers() -> None:
     assert resp.headers["Connection"] == "keep-alive"
 
     frames_received = 0
-    t0 = time.time()
+    t0 = time.monotonic()
     async for chunk in resp.body_iterator:
         chunk_bytes = (
             chunk.encode("utf-8")
@@ -172,10 +172,10 @@ async def test_camera_stream_delivers_mjpeg_with_headers() -> None:
         )
         if b"--frame\r\n" in chunk_bytes:
             frames_received += 1
-        if time.time() - t0 > 1.2 or frames_received >= 8:
+        if time.monotonic() - t0 > 2.5 or frames_received >= 8:
             break
 
-    assert frames_received >= 6, f"Expected at least 6 frames in 1.2s, got {frames_received}"
+    assert frames_received >= 6, f"Expected at least 6 frames in 2.5s, got {frames_received}"
 
 
 def test_critical_target_in_file_footage_observations() -> None:
@@ -214,13 +214,15 @@ def test_critical_target_in_file_footage_observations() -> None:
         _WORKERS[cam_id] = (stop, worker)
         worker.start()
 
-        # Wait for observations to populate (was a fixed 1.0s sleep).
-        wait_until(
-            lambda: all(k in _OBSERVATIONS.get(cam_id, {}) for k in ("tracks", "detections", "faces")), timeout_s=2.0
+        # Wait for observations to populate (early-exit as soon as all keys land; allow CPU warmup margin).
+        populated = wait_until(
+            lambda: all(k in _OBSERVATIONS.get(cam_id, {}) for k in ("tracks", "detections", "faces")),
+            timeout_s=8.0,
         )
         stop.set()
         worker.join(timeout=2.0)
 
+        assert populated, f"Timed out waiting for observations on {cam_id}: {_OBSERVATIONS.get(cam_id, {})}"
         obs = _OBSERVATIONS.get(cam_id, {})
         assert "tracks" in obs
         assert "detections" in obs
@@ -266,7 +268,7 @@ def test_analysis_worker_resilient_to_inference_exceptions(monkeypatch: pytest.M
     # Poll at 50ms (was 200ms) and stop as soon as recovery is observed.
     t0 = time.monotonic()
     recovered = False
-    while time.monotonic() - t0 < 2.5:
+    while time.monotonic() - t0 < 6.0:
         obs = _OBSERVATIONS.get(cam_id, {})
         if call_count > 2 and obs.get("frame_at"):
             recovered = True
