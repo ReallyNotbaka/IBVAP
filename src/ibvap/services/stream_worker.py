@@ -1508,6 +1508,7 @@ PLAYBACK = _PLAYBACK
 PLAYBACK_LOCK = _PLAYBACK_LOCK
 camera_worker = _camera_worker
 connect_endpoint = _connect_endpoint
+get_worker_control_lock = _get_worker_control_lock
 policy_from_request = _policy_from_request
 notify_stream_subscribers = _notify_stream_subscribers
 release_pipeline = _release_pipeline

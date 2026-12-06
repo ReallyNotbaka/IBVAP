@@ -73,6 +73,7 @@ from ibvap.services.stream_worker import (
     WORKERS,
     camera_worker,
     connect_endpoint,
+    get_worker_control_lock,
     is_file_camera,
     notify_stream_subscribers,
     policy_from_request,
@@ -998,40 +999,63 @@ async def disable_camera(camera_id: str, _auth: bool = Depends(require_api_token
 
 @router.post("/{camera_id}/reconnect", response_model=dict[str, Any])
 async def reconnect_camera(camera_id: str, _auth: bool = Depends(require_api_token)) -> dict[str, Any]:
-    cam = CAMERAS.get(camera_id)
-    if not cam:
-        raise HTTPException(status_code=404, detail={"code": "camera_not_found", "message": "Camera not found"})
-    sm = STATE_MACHINES.get(camera_id)
-    if sm:
-        if sm.is_disabled():
-            raise HTTPException(
-                status_code=400, detail={"code": "camera_disabled", "message": "Disabled camera cannot be reconnected"}
-            )
-        try:
-            if sm.state == CameraState.RECONNECTING:
-                sm.transition(CameraState.CONNECTING, reason="connect", safe_message="Connecting")
-                sm.transition(CameraState.STREAMING, reason="streaming", safe_message="Streaming")
-            elif sm.state == CameraState.CONNECTING:
-                sm.transition(CameraState.STREAMING, reason="streaming", safe_message="Streaming")
-            else:
-                sm.transition(CameraState.RECONNECTING, reason="reconnect", safe_message="Reconnecting")
-                sm.transition(CameraState.CONNECTING, reason="connect", safe_message="Connecting")
-                sm.transition(CameraState.STREAMING, reason="streaming", safe_message="Streaming")
-            cam["stream_epoch"] = sm.stream_epoch
-            cam["observed_state"] = sm.state.value
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail={"code": "invalid_transition", "message": str(e)}) from e
-    OBSERVATIONS.pop(camera_id, None)
-    LAST_FRAME_TS.pop(camera_id, None)
-    FRAMES.pop(camera_id, None)
-    await asyncio.to_thread(restart_camera_worker, camera_id)
+    def _reconnect_sync() -> dict[str, Any]:
+        with get_worker_control_lock(camera_id):
+            cam = CAMERAS.get(camera_id)
+            if not cam:
+                raise HTTPException(status_code=404, detail={"code": "camera_not_found", "message": "Camera not found"})
+            sm = STATE_MACHINES.get(camera_id)
+            if sm and sm.is_disabled():
+                raise HTTPException(
+                    status_code=400,
+                    detail={"code": "camera_disabled", "message": "Disabled camera cannot be reconnected"},
+                )
+            # Validate state transition before stopping the active worker so a 400 error leaves it intact.
+            if sm:
+                target_valid = sm.state in {CameraState.RECONNECTING, CameraState.CONNECTING} or sm.can_transition(
+                    CameraState.RECONNECTING
+                )
+                if not target_valid:
+                    raise HTTPException(
+                        status_code=400,
+                        detail={
+                            "code": "invalid_transition",
+                            "message": f"Cannot reconnect from {sm.state.value}",
+                        },
+                    )
+            # Stop the old worker before mutating state/caches so it cannot race or write stale frames.
+            stop_worker(camera_id)
+            if sm:
+                try:
+                    if sm.state == CameraState.RECONNECTING:
+                        sm.transition(CameraState.CONNECTING, reason="connect", safe_message="Connecting")
+                        sm.transition(CameraState.STREAMING, reason="streaming", safe_message="Streaming")
+                    elif sm.state == CameraState.CONNECTING:
+                        sm.transition(CameraState.STREAMING, reason="streaming", safe_message="Streaming")
+                    else:
+                        sm.transition(CameraState.RECONNECTING, reason="reconnect", safe_message="Reconnecting")
+                        sm.transition(CameraState.CONNECTING, reason="connect", safe_message="Connecting")
+                        sm.transition(CameraState.STREAMING, reason="streaming", safe_message="Streaming")
+                    cam["stream_epoch"] = sm.stream_epoch
+                    cam["observed_state"] = sm.state.value
+                except ValueError as e:
+                    raise HTTPException(
+                        status_code=400, detail={"code": "invalid_transition", "message": str(e)}
+                    ) from e
+            OBSERVATIONS.pop(camera_id, None)
+            LAST_FRAME_TS.pop(camera_id, None)
+            FRAMES.pop(camera_id, None)
+            restart_camera_worker(camera_id)
+            return dict(cam)
+
+    cam_snapshot = await asyncio.to_thread(_reconnect_sync)
     try:
         from ibvap.services.persistence import save_camera_to_db
 
-        await save_camera_to_db(dict(cam))
+        await save_camera_to_db(cam_snapshot)
     except Exception:
         pass
-    return {k: v for k, v in cam.items() if not k.startswith("_")}
+    return {k: v for k, v in cam_snapshot.items() if not k.startswith("_")}
 
 
 @router.delete("/{camera_id}", response_model=dict[str, str])
