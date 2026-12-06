@@ -67,7 +67,7 @@ jobs:
           echo "PYTEST_EXIT=$CODE"
           if [ "$CODE" -ne 0 ]; then
             cat /tmp/pytest.log
-            FAIL_SUMMARY=$(awk '/^=+ (FAILURES|ERRORS) =+$/{flag=1} /^-+ coverage:/{flag=0} flag' /tmp/pytest.log | tail -60)
+            FAIL_SUMMARY=$(awk '/^=+ (FAILURES|ERRORS) =+$/{flag=1} /^=+ warnings summary =+$|^[_-]+ coverage:/{flag=0} flag' /tmp/pytest.log | tail -60)
             if [ -z "$FAIL_SUMMARY" ]; then
               FAIL_SUMMARY=$(tail -60 /tmp/pytest.log)
             fi
