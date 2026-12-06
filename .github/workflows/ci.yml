@@ -1,7 +1,7 @@
 name: ci
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, test]
   pull_request:
   schedule:
     - cron: "0 2 * * *" # nightly slow suite (UTC)
