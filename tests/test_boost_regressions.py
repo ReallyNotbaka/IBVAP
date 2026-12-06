@@ -445,22 +445,25 @@ def test_bug_14_concurrent_reconnect_no_double_spawn(api_client: TestClient) -> 
     C._start_camera_worker(cam_id)  # pyright: ignore[reportPrivateUsage]
     assert cam_id in C._WORKERS  # pyright: ignore[reportPrivateUsage]
 
+    from tests.conftest import wait_until
+
     try:
 
-        def do_reconnect() -> None:
-            client.post(f"/api/v1/cameras/{cam_id}/reconnect")
+        def do_reconnect() -> int:
+            return client.post(f"/api/v1/cameras/{cam_id}/reconnect").status_code
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
             futs = [ex.submit(do_reconnect) for _ in range(10)]
-            concurrent.futures.wait(futs)
+            statuses = [f.result() for f in futs]
 
-        # Give a moment for any stopping threads to exit
-        import time
+        assert all(code == 200 for code in statuses), f"Expected all 200s on concurrent reconnect, got {statuses}"
 
-        time.sleep(0.5)
+        def _active_threads() -> list[threading.Thread]:
+            return [t for t in threading.enumerate() if t.name == f"camera-{cam_id[:8]}" and t.is_alive()]
 
-        active_threads = [t for t in threading.enumerate() if t.name == f"camera-{cam_id[:8]}" and t.is_alive()]
-        assert len(active_threads) == 1, f"Expected 1 alive camera worker thread, found {len(active_threads)}"
+        assert wait_until(lambda: len(_active_threads()) == 1, timeout_s=5.0), (
+            f"Expected 1 alive camera worker thread, found {len(_active_threads())}"
+        )
     finally:
         C._stop_worker(cam_id)  # pyright: ignore[reportPrivateUsage]
         C._CAMERAS.pop(cam_id, None)  # pyright: ignore[reportPrivateUsage]

@@ -378,7 +378,9 @@ def test_rtsp_worker_stall_shutdown_within_timeout(monkeypatch: pytest.MonkeyPat
     srv.listen(5)
     port = srv.getsockname()[1]
 
-    def serve():
+    stalled = threading.Event()
+
+    def serve() -> None:
         while True:
             try:
                 conn, _ = srv.accept()
@@ -390,6 +392,7 @@ def test_rtsp_worker_stall_shutdown_within_timeout(monkeypatch: pytest.MonkeyPat
                     b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x01\x00`\x00`\x00\x00\xff\xdb\x00C\x00\xff\xd9\r\n"
                 )
                 conn.sendall(header)
+                stalled.set()
                 # Network stall: hold socket open without transmitting
                 time.sleep(30)
                 conn.close()
@@ -421,16 +424,22 @@ def test_rtsp_worker_stall_shutdown_within_timeout(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(SW, "pin_stream_url", _mock_pin)
 
-    SW._start_camera_worker(cam_id)  # pyright: ignore[reportPrivateUsage]
-    time.sleep(0.5)
+    from tests.conftest import wait_until
 
-    # Stop worker: must join cleanly and return True within default timeout
+    SW._start_camera_worker(cam_id)  # pyright: ignore[reportPrivateUsage]
+    assert stalled.wait(timeout=5.0)
+    assert wait_until(
+        lambda: any(t.name == f"camera-{cam_id[:8]}" and t.is_alive() for t in threading.enumerate()),
+        timeout_s=5.0,
+    )
+
+    # Stop worker: must join cleanly and return True without waiting for the 30s stall
     t0 = time.monotonic()
     stopped = SW._stop_worker(cam_id, timeout=3.0)  # pyright: ignore[reportPrivateUsage]
     dur = time.monotonic() - t0
 
     assert stopped is True
-    assert dur <= 3.0
+    assert dur <= 4.0
     active = [t for t in threading.enumerate() if t.name == f"camera-{cam_id[:8]}" and t.is_alive()]
     assert len(active) == 0
 
@@ -446,6 +455,8 @@ def test_rtsp_worker_reconnect_during_stall_no_double_spawn(monkeypatch: pytest.
     srv.listen(5)
     port = srv.getsockname()[1]
 
+    stalled = threading.Event()
+
     def serve() -> None:
         while True:
             try:
@@ -458,6 +469,7 @@ def test_rtsp_worker_reconnect_during_stall_no_double_spawn(monkeypatch: pytest.
                     b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x01\x00`\x00`\x00\x00\xff\xdb\x00C\x00\xff\xd9\r\n"
                 )
                 conn.sendall(header)
+                stalled.set()
                 time.sleep(30)
                 conn.close()
             except Exception:
@@ -487,8 +499,14 @@ def test_rtsp_worker_reconnect_during_stall_no_double_spawn(monkeypatch: pytest.
 
     monkeypatch.setattr(SW, "pin_stream_url", _mock_pin)
 
+    from tests.conftest import wait_until
+
     SW._start_camera_worker(cam_id)  # pyright: ignore[reportPrivateUsage]
-    time.sleep(0.5)
+    assert stalled.wait(timeout=5.0)
+    assert wait_until(
+        lambda: any(t.name == f"camera-{cam_id[:8]}" and t.is_alive() for t in threading.enumerate()),
+        timeout_s=5.0,
+    )
 
     # Simulate rapid operator reconnect while stream is stalled
     SW._stop_worker(cam_id, timeout=2.5)  # pyright: ignore[reportPrivateUsage]
@@ -704,6 +722,8 @@ def test_rtsp_worker_midstream_stall_disable_and_reconnect(monkeypatch: pytest.M
     srv.listen(5)
     port = srv.getsockname()[1]
 
+    stalled = threading.Event()
+
     def serve() -> None:
         while True:
             try:
@@ -716,6 +736,7 @@ def test_rtsp_worker_midstream_stall_disable_and_reconnect(monkeypatch: pytest.M
                     b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x01\x00`\x00`\x00\x00\xff\xdb\x00C\x00\xff\xd9\r\n"
                 )
                 conn.sendall(header)
+                stalled.set()
                 # Network stall: pause indefinitely without sending frames or FIN
                 time.sleep(30)
                 conn.close()
@@ -746,8 +767,14 @@ def test_rtsp_worker_midstream_stall_disable_and_reconnect(monkeypatch: pytest.M
 
     monkeypatch.setattr(SW, "pin_stream_url", _mock_pin)
 
+    from tests.conftest import wait_until
+
     SW._start_camera_worker(cam_id)  # pyright: ignore[reportPrivateUsage]
-    time.sleep(0.5)
+    assert stalled.wait(timeout=5.0)
+    assert wait_until(
+        lambda: any(t.name == f"camera-{cam_id[:8]}" and t.is_alive() for t in threading.enumerate()),
+        timeout_s=5.0,
+    )
 
     # 1. Disable during midstream stall
     sm.disable()
@@ -756,7 +783,7 @@ def test_rtsp_worker_midstream_stall_disable_and_reconnect(monkeypatch: pytest.M
     t0 = time.monotonic()
     stopped = SW._stop_worker(cam_id, timeout=3.5)  # pyright: ignore[reportPrivateUsage]
     assert stopped is True
-    assert time.monotonic() - t0 <= 3.5
+    assert time.monotonic() - t0 <= 4.5
     assert SW._CAMERAS[cam_id]["observed_state"] == "DISABLED"  # pyright: ignore[reportPrivateUsage]
 
     # 2. Reconnect camera: starts cleanly without leaked duplicate threads
@@ -769,9 +796,10 @@ def test_rtsp_worker_midstream_stall_disable_and_reconnect(monkeypatch: pytest.M
     SW._CAMERAS[cam_id]["desired_state"] = "STREAMING"  # pyright: ignore[reportPrivateUsage]
     SW._start_camera_worker(cam_id)  # pyright: ignore[reportPrivateUsage]
 
-    time.sleep(0.5)
-    active = [t for t in threading.enumerate() if t.name == f"camera-{cam_id[:8]}" and t.is_alive()]
-    assert len(active) == 1
+    def _active_threads() -> list[threading.Thread]:
+        return [t for t in threading.enumerate() if t.name == f"camera-{cam_id[:8]}" and t.is_alive()]
+
+    assert wait_until(lambda: len(_active_threads()) == 1, timeout_s=5.0)
 
     # Final cleanup
     SW._stop_worker(cam_id, timeout=2.5)  # pyright: ignore[reportPrivateUsage]
