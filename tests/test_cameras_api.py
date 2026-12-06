@@ -422,6 +422,29 @@ def test_reconnect_replaces_dead_worker(api_client: TestClient) -> None:
             c.delete(f"/api/v1/cameras/{cam_id}")
 
 
+def test_reconnect_invalid_transition_preserves_active_worker(api_client: TestClient) -> None:
+    """A 400 invalid_transition on reconnect leaves any existing active worker untouched."""
+    from ibvap.api.routes import cameras as C
+    from ibvap.core.camera_state import CameraState
+    from tests.conftest import wait_until
+
+    c = api_client
+    cam_id = _create_file_camera(c, "Invalid transition reconnect")
+    try:
+        assert wait_until(lambda: C._FRAME_VERSIONS.get(cam_id, 0) >= 1, timeout_s=8.0)  # pyright: ignore[reportPrivateUsage]
+        old_thread = C._WORKERS[cam_id][1]  # pyright: ignore[reportPrivateUsage]
+        C._STATE_MACHINES[cam_id].state = CameraState.AUTH_FAILED  # pyright: ignore[reportPrivateUsage]
+
+        res = c.post(f"/api/v1/cameras/{cam_id}/reconnect")
+        assert res.status_code == 400
+        assert res.json()["detail"]["code"] == "invalid_transition"
+        assert C._WORKERS[cam_id][1] is old_thread  # pyright: ignore[reportPrivateUsage]
+        assert old_thread.is_alive()
+    finally:
+        if cam_id in C._CAMERAS:  # pyright: ignore[reportPrivateUsage]
+            c.delete(f"/api/v1/cameras/{cam_id}")
+
+
 def test_release_pipeline_only_pops_own() -> None:
     """A dying worker must never pull the pipeline out from under its replacement."""
     from ibvap.api.routes import cameras as C
