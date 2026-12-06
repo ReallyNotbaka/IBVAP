@@ -284,9 +284,6 @@ class PlateDetector:
         return deduped
 
 
-PlateDetectorStub = PlateDetector
-
-
 class OCRReader:
     """PaddleOCR-backed text recognition for plate crops."""
 
@@ -559,9 +556,6 @@ class OCRReader:
             max(0.0, min(1.0, float(x2) / width)),
             max(0.0, min(1.0, float(y2) / height)),
         )
-
-
-OCRStub = OCRReader
 
 
 class ANPRPipeline:

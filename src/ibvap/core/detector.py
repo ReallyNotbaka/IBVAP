@@ -511,16 +511,3 @@ class MockPersonDetector:
                 )
             ]
         return []
-
-
-class YOLO26DetectorStub:
-    """Stub for YOLO26 - raises until gate passes. Documents expected interface."""
-
-    def __init__(self) -> None:
-        raise RuntimeError(
-            "YOLO26 is BLOCKED pending Enterprise grant (ADR-0004). "
-            "Use MockPersonDetector for Phase 3 slice or RF-DETR alternative."
-        )
-
-    def detect(self, frame: np.ndarray, frame_id: int) -> list[Detection]:  # type: ignore[no-untyped-def]
-        raise NotImplementedError
