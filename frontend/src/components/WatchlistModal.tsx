@@ -19,9 +19,29 @@ import {
   LicensePlateIcon,
 } from "./Icons";
 import { ModalShell } from "./ui/ModalShell";
-import { handleTabListKeyDown } from "../lib/a11y";
+import { GlassTabBar } from "./ui/GlassTabBar";
+import {
+  GlassButton,
+  GlassButtonGroup,
+  GlassButtonGroupItem,
+} from "@/components/liquid-glass";
+import { GlassInput } from "@/components/liquid-glass/glass-input";
+import { GlassSelect } from "@/components/liquid-glass/glass-select";
+import { toast } from "@/components/liquid-glass/glass-toast";
 
-const WATCHLIST_TABS = ["list", "enroll"] as const;
+const FACE_THREAT_OPTIONS = [
+  { value: "LOW", label: "LOW — Routine Profile" },
+  { value: "MEDIUM", label: "MEDIUM — Watchlist Alert" },
+  { value: "HIGH", label: "HIGH — Priority Alert" },
+  { value: "CRITICAL", label: "CRITICAL — Urgent Security Alert" },
+];
+
+const PLATE_THREAT_OPTIONS = [
+  { value: "LOW", label: "LOW — Routine Sighting Log" },
+  { value: "MEDIUM", label: "MEDIUM — Watchlist Alert" },
+  { value: "HIGH", label: "HIGH — High Threat Alert" },
+  { value: "CRITICAL", label: "CRITICAL — Immediate Intercept / BOLOS" },
+];
 
 interface WatchlistModalProps {
   isOpen: boolean;
@@ -57,11 +77,9 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
   const panelListId = useId();
   const panelEnrollId = useId();
   const faceNameId = useId();
-  const faceThreatId = useId();
   const faceNotesId = useId();
   const facePhotosId = useId();
   const plateNumberId = useId();
-  const plateThreatId = useId();
   const plateAliasId = useId();
   const plateDescId = useId();
   const plateNotesId = useId();
@@ -265,6 +283,7 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
         await enrollSuspect(formData);
         await qc.invalidateQueries({ queryKey: ["watchlist"] });
         setSuccessMessage(`Successfully enrolled profile "${name}".`);
+        toast.success(`Enrolled watchlist profile "${name}"`);
         setName("");
         setNotes("");
         setPhotos([]);
@@ -309,6 +328,7 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
 
         await qc.invalidateQueries({ queryKey: ["watchlist"] });
         setSuccessMessage(`Successfully enrolled vehicle hotlist target "${cleanPlate}".`);
+        toast.success(`Enrolled plate "${cleanPlate}" to hotlist`);
         setName("");
         setPlateNumber("");
         setVehicleDescription("");
@@ -339,6 +359,7 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
     try {
       await deleteSuspect(id);
       await qc.invalidateQueries({ queryKey: ["watchlist"] });
+      toast.info(`Removed "${suspectName}" from watchlist`);
     } catch (err: unknown) {
       setErrorMessage(
         err instanceof Error ? err.message : "Failed to remove subject from watchlist",
@@ -379,48 +400,29 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
       iconTone="signal"
       maxWidth="44rem"
       tabs={
-        <div
-          role="tablist"
-          aria-label="Watchlist views"
-          onKeyDown={(e) =>
-            handleTabListKeyDown(e, WATCHLIST_TABS, activeTab, (next) => {
-              setErrorMessage("");
-              setActiveTab(next);
-            })
-          }
-          className="ui-tabs border-b-0"
-        >
-          <button
-            type="button"
-            role="tab"
-            id={tabListId}
-            aria-selected={activeTab === "list"}
-            aria-controls={panelListId}
-            tabIndex={activeTab === "list" ? 0 : -1}
-            onClick={() => {
-              setErrorMessage("");
-              setActiveTab("list");
-            }}
-            className={`ui-tab ${activeTab === "list" ? "active" : ""}`}
-          >
-            Targets Enrolled ({suspects.length})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id={tabEnrollId}
-            aria-selected={activeTab === "enroll"}
-            aria-controls={panelEnrollId}
-            tabIndex={activeTab === "enroll" ? 0 : -1}
-            onClick={() => {
-              setErrorMessage("");
-              setActiveTab("enroll");
-            }}
-            className={`ui-tab ${activeTab === "enroll" ? "active" : ""}`}
-          >
-            + Enroll New Target
-          </button>
-        </div>
+        <GlassTabBar
+          value={activeTab}
+          onValueChange={(next: "list" | "enroll") => {
+            setErrorMessage("");
+            setActiveTab(next);
+          }}
+          ariaLabel="Watchlist views"
+          size="sm"
+          options={[
+            {
+              value: "list",
+              label: `Targets Enrolled (${suspects.length})`,
+              id: tabListId,
+              controls: panelListId,
+            },
+            {
+              value: "enroll",
+              label: "+ Enroll New Target",
+              id: tabEnrollId,
+              controls: panelEnrollId,
+            },
+          ]}
+        />
       }
     >
       <div className="space-y-4">
@@ -442,31 +444,34 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
               </div>
             )}
             {/* Category Filter Pills */}
-            <div className="ui-segment">
-              <button
+            <GlassButtonGroup size="sm" material="clear" aria-label="Filter enrolled targets">
+              <GlassButtonGroupItem
                 type="button"
+                aria-pressed={listFilter === "all"}
                 onClick={() => setListFilter("all")}
-                className={`ui-segment-btn ${listFilter === "all" ? "active" : ""}`}
+                className={listFilter === "all" ? "font-semibold text-[var(--accent)]" : "text-[var(--ink-muted)]"}
               >
                 All ({suspects.length})
-              </button>
-              <button
+              </GlassButtonGroupItem>
+              <GlassButtonGroupItem
                 type="button"
+                aria-pressed={listFilter === "face"}
                 onClick={() => setListFilter("face")}
-                className={`ui-segment-btn ${listFilter === "face" ? "active" : ""}`}
+                className={listFilter === "face" ? "font-semibold text-[var(--accent)]" : "text-[var(--ink-muted)]"}
               >
                 <UserIcon className="w-3.5 h-3.5" />
                 <span>Faces ({faceCount})</span>
-              </button>
-              <button
+              </GlassButtonGroupItem>
+              <GlassButtonGroupItem
                 type="button"
+                aria-pressed={listFilter === "plate"}
                 onClick={() => setListFilter("plate")}
-                className={`ui-segment-btn ${listFilter === "plate" ? "active" : ""}`}
+                className={listFilter === "plate" ? "font-semibold text-[var(--accent)]" : "text-[var(--ink-muted)]"}
               >
                 <LicensePlateIcon className="w-3.5 h-3.5" />
                 <span>Plates ({plateCount})</span>
-              </button>
-            </div>
+              </GlassButtonGroupItem>
+            </GlassButtonGroup>
 
             {isLoading ? (
               <div className="py-12 text-center text-xs text-[var(--ink-muted)]">
@@ -493,17 +498,19 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
                     ? "Add a vehicle license plate number to trigger automatic ANPR hotlist alarms."
                     : "Add reference photos of a person to begin tracking them across camera feeds."}
                 </p>
-                <button
+                <GlassButton
                   type="button"
+                  size="md"
+                  material="tinted"
+                  className="bg-[var(--accent)] text-white"
                   onClick={() => {
                     if (listFilter === "plate") setTargetType("plate");
                     if (listFilter === "face") setTargetType("face");
                     setActiveTab("enroll");
                   }}
-                  className="ui-btn-primary"
                 >
                   + Enroll Target
-                </button>
+                </GlassButton>
               </div>
             ) : (
               filteredSuspects.map((s: WatchlistEntry) => {
@@ -579,13 +586,15 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
                         </div>
                       </div>
                     </div>
-                    <button
+                    <GlassButton
                       type="button"
+                      size="sm"
+                      material="clear"
                       onClick={() => handleDelete(s.id, s.name)}
-                      className="ui-btn-danger ui-btn-compact shrink-0"
+                      className="text-[var(--signal)] shrink-0"
                     >
                       Remove
-                    </button>
+                    </GlassButton>
                   </div>
                 );
               })
@@ -607,60 +616,54 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
             )}
 
             {/* Target Type Selector Segment */}
-            <div role="group" aria-label="Target enrollment type" className="ui-segment w-full">
-              <button
+            <GlassButtonGroup role="group" aria-label="Target enrollment type" size="sm" material="clear" className="w-full">
+              <GlassButtonGroupItem
                 type="button"
                 aria-pressed={targetType === "face"}
                 onClick={() => setTargetType("face")}
-                className={`ui-segment-btn flex-1 py-2 ${targetType === "face" ? "active" : ""}`}
+                className={`flex-1 ${targetType === "face" ? "font-semibold text-[var(--ink-strong)]" : "text-[var(--ink-muted)]"}`}
               >
                 <UserIcon className="w-4 h-4 text-[var(--signal)]" />
                 <span>Person / Facial Target</span>
-              </button>
-              <button
+              </GlassButtonGroupItem>
+              <GlassButtonGroupItem
                 type="button"
                 aria-pressed={targetType === "plate"}
                 onClick={() => setTargetType("plate")}
-                className={`ui-segment-btn flex-1 py-2 ${targetType === "plate" ? "active" : ""}`}
+                className={`flex-1 ${targetType === "plate" ? "font-semibold text-[var(--ink-strong)]" : "text-[var(--ink-muted)]"}`}
               >
                 <LicensePlateIcon className="w-4 h-4 text-[var(--warn)]" />
                 <span>Vehicle / License Plate Hotlist</span>
-              </button>
-            </div>
+              </GlassButtonGroupItem>
+            </GlassButtonGroup>
 
             {targetType === "face" ? (
               <>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
                   <div>
                     <label htmlFor={faceNameId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
                       Subject / Profile Name *
                     </label>
-                    <input
+                    <GlassInput
                       id={faceNameId}
-                      type="text"
+                      size="lg"
                       value={name}
-                      onChange={(e) => setName(e.target.value)}
+                      onValueChange={setName}
                       placeholder="e.g. John Doe / Subject #401"
-                      className="ui-input"
                       required
                     />
                   </div>
 
                   <div>
-                    <label htmlFor={faceThreatId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
-                      Priority Level
-                    </label>
-                    <select
-                      id={faceThreatId}
+                    <GlassSelect
+                      label="Priority Level"
                       value={threatLevel}
-                      onChange={(e) => setThreatLevel(e.target.value as ThreatLevel)}
-                      className="ui-select w-full cursor-pointer"
-                    >
-                      <option value="LOW">LOW — Routine Profile</option>
-                      <option value="MEDIUM">MEDIUM — Watchlist Alert</option>
-                      <option value="HIGH">HIGH — Priority Alert</option>
-                      <option value="CRITICAL">CRITICAL — Urgent Security Alert</option>
-                    </select>
+                      onValueChange={(v) => {
+                        if (v) setThreatLevel(v as ThreatLevel);
+                      }}
+                      options={FACE_THREAT_OPTIONS}
+                      className="w-full"
+                    />
                   </div>
                 </div>
 
@@ -668,13 +671,12 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
                   <label htmlFor={faceNotesId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
                     Operational & Subject Notes
                   </label>
-                  <input
+                  <GlassInput
                     id={faceNotesId}
-                    type="text"
+                    size="md"
                     value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
+                    onValueChange={setNotes}
                     placeholder="e.g. Last seen at North Gate, wearing dark jacket"
-                    className="ui-input"
                   />
                 </div>
 
@@ -731,48 +733,39 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
               </>
             ) : (
               <>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
                   <div>
                     <label htmlFor={plateNumberId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
                       License Plate Number *
                     </label>
-                    <div className="relative">
-                      <input
-                        id={plateNumberId}
-                        type="text"
-                        value={plateNumber}
-                        onChange={(e) => setPlateNumber(e.target.value.toUpperCase())}
-                        placeholder="e.g. DL01AB1234 / KA05MH9988"
-                        autoCorrect="off"
-                        autoCapitalize="characters"
-                        spellCheck={false}
-                        className="ui-input pr-8 font-mono font-bold tracking-wider uppercase"
-                        required
-                      />
-                      <div className="absolute right-2.5 top-2.5 text-[var(--warn)] pointer-events-none">
-                        <LicensePlateIcon className="w-4 h-4" />
-                      </div>
-                    </div>
+                    <GlassInput
+                      id={plateNumberId}
+                      size="lg"
+                      value={plateNumber}
+                      onValueChange={(val) => setPlateNumber(val.toUpperCase())}
+                      placeholder="e.g. DL01AB1234 / KA05MH9988"
+                      autoCorrect="off"
+                      autoCapitalize="characters"
+                      spellCheck={false}
+                      className="font-mono font-bold tracking-wider uppercase"
+                      end={<LicensePlateIcon className="w-4 h-4 text-[var(--warn)]" />}
+                      required
+                    />
                     <p className="text-[11px] text-[var(--ink-muted)] mt-1">
                       ANPR OCR fuzzy matching will automatically match similar characters (0/O, 1/I, 8/B).
                     </p>
                   </div>
 
                   <div>
-                    <label htmlFor={plateThreatId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
-                      Priority Threat Level
-                    </label>
-                    <select
-                      id={plateThreatId}
+                    <GlassSelect
+                      label="Priority Threat Level"
                       value={threatLevel}
-                      onChange={(e) => setThreatLevel(e.target.value as ThreatLevel)}
-                      className="ui-select w-full cursor-pointer"
-                    >
-                      <option value="LOW">LOW — Routine Sighting Log</option>
-                      <option value="MEDIUM">MEDIUM — Watchlist Alert</option>
-                      <option value="HIGH">HIGH — High Threat Alert</option>
-                      <option value="CRITICAL">CRITICAL — Immediate Intercept / BOLOS</option>
-                    </select>
+                      onValueChange={(v) => {
+                        if (v) setThreatLevel(v as ThreatLevel);
+                      }}
+                      options={PLATE_THREAT_OPTIONS}
+                      className="w-full"
+                    />
                   </div>
                 </div>
 
@@ -781,13 +774,12 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
                     <label htmlFor={plateAliasId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
                       Target / Owner / Alias (Optional)
                     </label>
-                    <input
+                    <GlassInput
                       id={plateAliasId}
-                      type="text"
+                      size="md"
                       value={name}
-                      onChange={(e) => setName(e.target.value)}
+                      onValueChange={setName}
                       placeholder="e.g. Suspect Getaway Car / Jane Smith"
-                      className="ui-input"
                     />
                   </div>
 
@@ -795,13 +787,12 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
                     <label htmlFor={plateDescId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
                       Vehicle Description (Make / Model / Color)
                     </label>
-                    <input
+                    <GlassInput
                       id={plateDescId}
-                      type="text"
+                      size="md"
                       value={vehicleDescription}
-                      onChange={(e) => setVehicleDescription(e.target.value)}
+                      onValueChange={setVehicleDescription}
                       placeholder="e.g. Silver Toyota Fortuner / White Hyundai i20"
-                      className="ui-input"
                     />
                   </div>
                 </div>
@@ -810,13 +801,12 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
                   <label htmlFor={plateNotesId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
                     Incident / BOLOS / Case Notes
                   </label>
-                  <input
+                  <GlassInput
                     id={plateNotesId}
-                    type="text"
+                    size="md"
                     value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
+                    onValueChange={setNotes}
                     placeholder="e.g. Wanted for perimeter trespassing near sector 4 gate"
-                    className="ui-input"
                   />
                 </div>
 
@@ -842,24 +832,27 @@ export function WatchlistModal({ isOpen, onClose, initialTarget }: WatchlistModa
             )}
 
             <div className="flex justify-end gap-2 pt-3 border-t border-[var(--line)]">
-              <button
+              <GlassButton
                 type="button"
+                size="md"
+                material="clear"
                 onClick={() => setActiveTab("list")}
-                className="ui-btn"
               >
                 Cancel
-              </button>
-              <button
+              </GlassButton>
+              <GlassButton
                 type="submit"
+                size="md"
+                material="tinted"
+                className="bg-[var(--accent)] text-white"
                 disabled={submitting || (targetType === "face" && photos.length === 0) || (targetType === "plate" && !plateNumber.trim())}
-                className="ui-btn-primary"
               >
                 {submitting
                   ? "Enrolling Target..."
                   : targetType === "plate"
                   ? "Enroll License Plate Hotlist"
                   : "Enroll in Watchlist"}
-              </button>
+              </GlassButton>
             </div>
           </form>
         )}

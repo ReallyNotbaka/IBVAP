@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
+import { GlassActionButton, GlassButton } from "@/components/liquid-glass";
+import { GlassInput } from "@/components/liquid-glass/glass-input";
+import { toast } from "@/components/liquid-glass/glass-toast";
 import { createCamera, deleteUpload, finalizeUpload, uploadFootage } from "../lib/api";
 import { UploadIcon, VideoIcon } from "../components/Icons";
 
@@ -26,7 +29,7 @@ export function UseFootage() {
     if (!file && !cleanPath) {
       setStatusKind("error");
       setStatus("Please choose a video file or enter a file path.");
-      return;
+      throw new Error("Please choose a video file or enter a file path.");
     }
 
     abortRef.current?.abort();
@@ -39,7 +42,7 @@ export function UseFootage() {
         abortRef.current = null;
         setStatusKind("error");
         setStatus("Enter a path to an MP4, MOV, AVI, MKV, or WEBM file.");
-        return;
+        throw new Error("Unsupported video extension.");
       }
       setIsBusy(true);
       setStatusKind("info");
@@ -57,6 +60,7 @@ export function UseFootage() {
           signal: ctrl.signal,
         });
         await queryClient.invalidateQueries({ queryKey: ["cameras"] });
+        toast.success("Footage source ready");
         navigate("/");
       } catch (error) {
         if (ctrl.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) {
@@ -66,6 +70,7 @@ export function UseFootage() {
           error instanceof Error && error.message ? error.message : "Unable to use the selected footage.";
         setStatusKind("error");
         setStatus(message);
+        throw error;
       } finally {
         if (abortRef.current === ctrl) abortRef.current = null;
         setIsBusy(false);
@@ -78,7 +83,7 @@ export function UseFootage() {
       abortRef.current = null;
       setStatusKind("error");
       setStatus("Choose an MP4, MOV, AVI, MKV, or WEBM file.");
-      return;
+      throw new Error("Unsupported video extension.");
     }
 
     setIsBusy(true);
@@ -105,6 +110,7 @@ export function UseFootage() {
       });
 
       await queryClient.invalidateQueries({ queryKey: ["cameras"] });
+      toast.success("Footage uploaded and ready");
       navigate("/");
     } catch (error) {
       if (uploadedId) {
@@ -117,6 +123,7 @@ export function UseFootage() {
         error instanceof Error && error.message ? error.message : "Unable to use the selected footage.";
       setStatusKind("error");
       setStatus(message);
+      throw error;
     } finally {
       if (abortRef.current === ctrl) abortRef.current = null;
       setIsBusy(false);
@@ -177,19 +184,21 @@ export function UseFootage() {
           <label htmlFor="footage-local-path" className="block text-xs font-semibold text-[var(--ink)] mb-1.5">
             Local file path
           </label>
-          <input
+          <GlassInput
             id="footage-local-path"
+            size="md"
             type="text"
             disabled={isBusy}
             placeholder="path/to/footage.mp4"
             value={customPath}
-            onChange={(e) => {
-              setCustomPath(e.target.value);
-              if (e.target.value) setFile(null);
+            onValueChange={(next) => {
+              setCustomPath(next);
+              if (next) setFile(null);
               setStatusKind("info");
               setStatus("Ready to configure footage.");
             }}
-            className="ui-input font-mono text-xs"
+            className="w-full font-mono"
+            inputClassName="text-xs"
           />
         </div>
 
@@ -206,25 +215,31 @@ export function UseFootage() {
         </div>
 
         <div className="mt-5 pt-4 border-t border-[var(--line)] flex items-center justify-end gap-2">
-          <button
+          <GlassButton
             type="button"
+            size="md"
+            material="clear"
             onClick={() => {
               abortRef.current?.abort();
               abortRef.current = null;
               navigate("/");
             }}
-            className="ui-btn ui-btn-ghost"
           >
             Cancel
-          </button>
-          <button
+          </GlassButton>
+          <GlassActionButton
             type="button"
-            onClick={handleUseFootage}
+            size="md"
+            material="tinted"
+            className="bg-[var(--accent)] text-white"
+            pendingLabel="Processing"
+            successLabel="Ready"
+            errorLabel="Try again"
             disabled={(!file && !customPath.trim()) || isBusy}
-            className="ui-btn-primary"
+            onAction={handleUseFootage}
           >
-            {isBusy ? "Processing..." : statusKind === "error" ? "Try again" : "Use footage"}
-          </button>
+            Use footage
+          </GlassActionButton>
         </div>
       </div>
     </div>

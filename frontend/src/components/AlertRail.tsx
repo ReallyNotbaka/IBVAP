@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { GlassButton } from "@/components/liquid-glass";
 import { useEvents } from "../lib/api";
 import { ChevronDownIcon, ChevronUpIcon } from "./Icons";
 
@@ -56,20 +57,24 @@ export function AlertRail({ limit = 10 }: { limit?: number }) {
             </button>
           )}
 
-          <button
+          <GlassButton
             type="button"
+            size="sm"
+            material="clear"
             onClick={() => setIsCollapsed((v) => !v)}
             data-testid="toggle-alert-rail"
-            className="ui-btn ui-btn-compact !min-h-7 !px-2 !text-[11px]"
             title={isCollapsed ? "Show activity" : "Hide activity"}
+            icon={
+              isCollapsed ? (
+                <ChevronDownIcon className="w-3 h-3 text-[var(--ink-muted)]" />
+              ) : (
+                <ChevronUpIcon className="w-3 h-3 text-[var(--ink-muted)]" />
+              )
+            }
+            iconPosition="end"
           >
-            <span>{isCollapsed ? "Show activity" : "Hide activity"}</span>
-            {isCollapsed ? (
-              <ChevronDownIcon className="w-3 h-3 text-[var(--ink-muted)]" />
-            ) : (
-              <ChevronUpIcon className="w-3 h-3 text-[var(--ink-muted)]" />
-            )}
-          </button>
+            {isCollapsed ? "Show activity" : "Hide activity"}
+          </GlassButton>
         </div>
       </div>
 

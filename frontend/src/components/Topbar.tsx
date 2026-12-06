@@ -1,5 +1,11 @@
 import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
+import {
+  GlassButton,
+  GlassButtonGroup,
+  GlassButtonGroupItem,
+  GlassButtonGroupSeparator,
+} from "@/components/liquid-glass";
 import { isAudioMuted, setAudioMuted } from "../lib/audio";
 import { useWatchlist, useModels } from "../lib/api";
 import { ThemeToggle } from "./ThemeToggle";
@@ -77,104 +83,119 @@ export function Topbar({
         </Link>
 
         {showBack && (
-          <Link
-            to="/"
+          <GlassButton
+            asChild
+            size="sm"
+            material="clear"
             data-testid="back-to-overview"
             aria-label="Back to overview"
-            className="ui-btn ui-btn-compact"
           >
-            <ArrowLeftIcon className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Back</span>
-          </Link>
+            <Link to="/">
+              <ArrowLeftIcon className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Back</span>
+            </Link>
+          </GlassButton>
         )}
 
-        <nav className="topbar-nav" aria-label="Primary">
-          {items.map((it) => {
-            const active = it.to === "/" ? isCockpit : loc.pathname === it.to;
-            return (
-              <Link
-                key={it.to}
-                to={it.to}
-                aria-current={active ? "page" : undefined}
-                className={active ? "topbar-link active" : "topbar-link"}
-              >
-                {it.label}
-              </Link>
-            );
-          })}
+        <nav className="topbar-nav border-none pl-0" aria-label="Primary">
+          <GlassButtonGroup aria-label="Primary navigation" size="sm" material="clear">
+            {items.map((it) => {
+              const active = it.to === "/" ? isCockpit : loc.pathname === it.to;
+              return (
+                <GlassButtonGroupItem
+                  key={it.to}
+                  asChild
+                  className={
+                    active
+                      ? "bg-[var(--accent-soft)] text-[var(--ink-strong)] font-semibold"
+                      : "text-[var(--ink-muted)]"
+                  }
+                >
+                  <Link to={it.to} aria-current={active ? "page" : undefined}>
+                    {it.label}
+                  </Link>
+                </GlassButtonGroupItem>
+              );
+            })}
+          </GlassButtonGroup>
         </nav>
       </div>
 
-      <div className="flex items-center gap-1.5 flex-wrap">
-        <button
-          type="button"
-          onClick={onOpenModels}
-          data-testid="topbar-model-btn"
-          className="ui-btn ui-btn-compact"
-          title="Model selector"
-        >
-          <CpuIcon className="w-3.5 h-3.5 text-[var(--accent)]" />
-          <span className="font-mono text-xs uppercase font-semibold">{activeModel}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenWatchlist}
-          data-testid="topbar-watchlist-btn"
-          className="ui-btn ui-btn-compact"
-          title="Watchlist registry"
-        >
-          <CrosshairIcon className="w-3.5 h-3.5 text-[var(--signal)]" />
-          <span>Watchlist</span>
-          {suspects.length > 0 && (
-            <span className="ui-badge ui-badge-signal">{suspects.length}</span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={handleToggleAudio}
-          data-testid="topbar-audio-toggle"
-          aria-pressed={muted}
-          aria-label={muted ? "Unmute alert audio" : "Mute alert audio"}
-          title={muted ? "Unmute alert audio" : "Mute alert audio"}
-          className={`ui-btn ui-btn-compact ui-btn-icon ${
-            muted ? "text-[var(--ink-subtle)]" : ""
-          }`}
-        >
-          {muted ? (
-            <VolumeMuteIcon className="w-3.5 h-3.5" />
-          ) : (
-            <VolumeIcon className="w-3.5 h-3.5" />
-          )}
-        </button>
-
-        <ThemeToggle idPrefix="topbar" className="ui-btn ui-btn-compact ui-btn-icon" />
-
-        {onOpenSettings && (
-          <button
+      <div className="flex items-center gap-2 flex-wrap">
+        <GlassButtonGroup aria-label="System tools" size="sm" material="clear" className="max-w-full overflow-x-auto">
+          <GlassButtonGroupItem
             type="button"
-            onClick={onOpenSettings}
-            data-testid="topbar-settings-btn"
-            className="ui-btn ui-btn-compact ui-btn-icon"
-            title="C2 & Detection Settings"
-            aria-label="C2 & Engine Settings"
+            onClick={onOpenModels}
+            data-testid="topbar-model-btn"
+            title="Model selector"
           >
-            <SettingsIcon className="w-3.5 h-3.5" />
-          </button>
-        )}
+            <CpuIcon className="w-3.5 h-3.5 text-[var(--accent)]" />
+            <span className="font-mono text-xs uppercase font-semibold">{activeModel}</span>
+          </GlassButtonGroupItem>
 
-        <button
+          <GlassButtonGroupSeparator />
+
+          <GlassButtonGroupItem
+            type="button"
+            onClick={onOpenWatchlist}
+            data-testid="topbar-watchlist-btn"
+            title="Watchlist registry"
+          >
+            <CrosshairIcon className="w-3.5 h-3.5 text-[var(--signal)]" />
+            <span>Watchlist</span>
+            {suspects.length > 0 && (
+              <span className="ui-badge ui-badge-signal">{suspects.length}</span>
+            )}
+          </GlassButtonGroupItem>
+
+          <GlassButtonGroupSeparator />
+
+          <GlassButtonGroupItem
+            type="button"
+            onClick={handleToggleAudio}
+            data-testid="topbar-audio-toggle"
+            aria-pressed={muted}
+            aria-label={muted ? "Unmute alert audio" : "Mute alert audio"}
+            title={muted ? "Unmute alert audio" : "Mute alert audio"}
+            className={`w-8 !px-0 ${muted ? "text-[var(--ink-subtle)]" : ""}`}
+          >
+            {muted ? (
+              <VolumeMuteIcon className="w-3.5 h-3.5" />
+            ) : (
+              <VolumeIcon className="w-3.5 h-3.5" />
+            )}
+          </GlassButtonGroupItem>
+
+          <ThemeToggle idPrefix="topbar" inGroup />
+
+          {onOpenSettings && (
+            <GlassButtonGroupItem
+              type="button"
+              onClick={onOpenSettings}
+              data-testid="topbar-settings-btn"
+              className="w-8 !px-0"
+              title="C2 & Detection Settings"
+              aria-label="C2 & Engine Settings"
+            >
+              <SettingsIcon className="w-3.5 h-3.5" />
+            </GlassButtonGroupItem>
+          )}
+        </GlassButtonGroup>
+
+        <GlassButton
           type="button"
+          size="sm"
+          material="tinted"
           onClick={onAddPhone}
           data-testid="cta-connect-phone-topbar"
-          className="ui-btn-primary ui-btn-compact"
+          className="bg-[var(--accent)] text-white"
           title="Add camera"
           aria-label="Add CCTV or IP camera"
+          icon={<CameraIcon className="h-3.5 w-3.5" />}
+          iconPosition="start"
         >
-          <CameraIcon className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">Add camera</span>
-        </button>
+        </GlassButton>
       </div>
     </header>
   );

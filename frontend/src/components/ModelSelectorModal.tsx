@@ -20,9 +20,18 @@ import {
   TrashIcon,
 } from "./Icons";
 import { ModalShell } from "./ui/ModalShell";
-import { handleTabListKeyDown } from "../lib/a11y";
+import { GlassTabBar } from "./ui/GlassTabBar";
+import { GlassButton } from "@/components/liquid-glass";
+import { GlassSelect } from "@/components/liquid-glass/glass-select";
+import { toast } from "@/components/liquid-glass/glass-toast";
 
-const MODEL_TABS = ["models", "usb"] as const;
+const MODEL_ARCH_OPTIONS = [
+  { value: "yolo26n", label: "YOLO26 Nano (yolo26n.onnx)" },
+  { value: "yolo26s", label: "YOLO26 Small (yolo26s.onnx)" },
+  { value: "yolo26m", label: "YOLO26 Medium (yolo26m.onnx)" },
+  { value: "yolo26l", label: "YOLO26 Large (yolo26l.onnx)" },
+  { value: "yolo26x", label: "YOLO26 Extra-Large (yolo26x.onnx)" },
+];
 
 interface ModelSelectorModalProps {
   isOpen: boolean;
@@ -35,7 +44,6 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
   const tabUsbId = useId();
   const panelModelsId = useId();
   const panelUsbId = useId();
-  const variantSelectId = useId();
   const usbFileId = useId();
   const { data: modelData, isLoading } = useModels(isOpen);
   const activeModel = modelData?.active_model || "yolo26m";
@@ -76,6 +84,7 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
           clearInterval(interval);
           try {
             await activateModel(downloadingModel);
+            toast.success(`${downloadingModel} downloaded and activated`);
           } catch (err: unknown) {
             setActionError(
               err instanceof Error ? err.message : "Downloaded weights could not be activated.",
@@ -109,6 +118,7 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
         try {
           await activateModel(model.name);
           await qc.invalidateQueries({ queryKey: ["models"] });
+          toast.success(`Switched active model to ${model.name}`);
         } catch (err: unknown) {
           setActionError(err instanceof Error ? err.message : "Failed to activate model");
         } finally {
@@ -156,6 +166,7 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
       try {
         await deleteModelWeights(model.name);
         await qc.invalidateQueries({ queryKey: ["models"] });
+        toast.info(`Deleted cached weights for ${model.name}`);
       } catch (err: unknown) {
         setActionError(err instanceof Error ? err.message : "Failed to delete model weights");
       } finally {
@@ -179,6 +190,7 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
       try {
         await uploadModel(uploadTargetVariant, uploadFile);
         await qc.invalidateQueries({ queryKey: ["models"] });
+        toast.success(`Imported ${uploadTargetVariant} weights`);
         setUploadFile(null);
         setActiveTab("models");
       } catch (err: unknown) {
@@ -202,37 +214,16 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
       icon={<CpuIcon className="w-5 h-5" />}
       maxWidth="44rem"
       tabs={
-        <div
-          role="tablist"
-          aria-label="Model selector views"
-          onKeyDown={(e) => handleTabListKeyDown(e, MODEL_TABS, activeTab, setActiveTab)}
-          className="ui-tabs border-b-0"
-        >
-          <button
-            type="button"
-            role="tab"
-            id={tabModelsId}
-            aria-selected={activeTab === "models"}
-            aria-controls={panelModelsId}
-            tabIndex={activeTab === "models" ? 0 : -1}
-            onClick={() => setActiveTab("models")}
-            className={`ui-tab ${activeTab === "models" ? "active" : ""}`}
-          >
-            Available Models
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id={tabUsbId}
-            aria-selected={activeTab === "usb"}
-            aria-controls={panelUsbId}
-            tabIndex={activeTab === "usb" ? 0 : -1}
-            onClick={() => setActiveTab("usb")}
-            className={`ui-tab ${activeTab === "usb" ? "active" : ""}`}
-          >
-            Air-Gapped / USB Weight Import
-          </button>
-        </div>
+        <GlassTabBar
+          value={activeTab}
+          onValueChange={setActiveTab}
+          ariaLabel="Model selector views"
+          size="sm"
+          options={[
+            { value: "models", label: "Available Models", id: tabModelsId, controls: panelModelsId },
+            { value: "usb", label: "Air-Gapped / USB Weight Import", id: tabUsbId, controls: panelUsbId },
+          ]}
+        />
       }
     >
       <div className="space-y-4">
@@ -341,46 +332,53 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
 
                     <div className="flex items-center gap-2 shrink-0">
                       {isActive ? (
-                        <button
+                        <GlassButton
                           type="button"
+                          size="sm"
+                          material="clear"
                           disabled
-                          className="ui-btn cursor-default"
+                          className="cursor-default"
                         >
                           Active
-                        </button>
+                        </GlassButton>
                       ) : m.is_installed ? (
                         <>
-                          <button
+                          <GlassButton
                             type="button"
+                            size="sm"
+                            material="clear"
                             onClick={() => handleSelectModel(m)}
                             disabled={activating || deletingModel === m.name}
-                            className="ui-btn"
                           >
                             {activating ? "Switching..." : "Activate"}
-                          </button>
+                          </GlassButton>
                           {m.name !== "yolo26m" && (
-                            <button
+                            <GlassButton
                               type="button"
+                              size="sm"
+                              material="clear"
+                              icon={<TrashIcon className="w-3.5 h-3.5" />}
                               onClick={() => handleDeleteWeights(m)}
                               disabled={deletingModel === m.name || activating}
                               data-testid={`delete-weights-${m.name}`}
                               title={`Delete downloaded weights for ${m.name}`}
-                              className="ui-btn-danger"
+                              className="text-[var(--signal)]"
                             >
-                              <TrashIcon className="w-3.5 h-3.5" />
-                              <span>{deletingModel === m.name ? "Deleting..." : "Delete Weights"}</span>
-                            </button>
+                              {deletingModel === m.name ? "Deleting..." : "Delete Weights"}
+                            </GlassButton>
                           )}
                         </>
                       ) : (
-                        <button
+                        <GlassButton
                           type="button"
+                          size="sm"
+                          material="tinted"
+                          className="bg-[var(--accent)] text-white"
                           onClick={() => handleSelectModel(m)}
                           disabled={downloadingModel !== null}
-                          className="ui-btn-primary"
                         >
                           Download & Switch
-                        </button>
+                        </GlassButton>
                       )}
                     </div>
                   </div>
@@ -401,21 +399,15 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
             </div>
 
             <div>
-              <label htmlFor={variantSelectId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1">
-                Target Model Architecture
-              </label>
-              <select
-                id={variantSelectId}
+              <GlassSelect
+                label="Target Model Architecture"
                 value={uploadTargetVariant}
-                onChange={(e) => setUploadTargetVariant(e.target.value)}
-                className="ui-select w-full cursor-pointer"
-              >
-                <option value="yolo26n">YOLO26 Nano (yolo26n.onnx)</option>
-                <option value="yolo26s">YOLO26 Small (yolo26s.onnx)</option>
-                <option value="yolo26m">YOLO26 Medium (yolo26m.onnx)</option>
-                <option value="yolo26l">YOLO26 Large (yolo26l.onnx)</option>
-                <option value="yolo26x">YOLO26 Extra-Large (yolo26x.onnx)</option>
-              </select>
+                onValueChange={(v) => {
+                  if (v) setUploadTargetVariant(v);
+                }}
+                options={MODEL_ARCH_OPTIONS}
+                className="w-full"
+              />
             </div>
 
             <div>
@@ -507,20 +499,23 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
             </div>
 
             <div className="flex justify-end gap-2 pt-3 border-t border-[var(--line)]">
-              <button
+              <GlassButton
                 type="button"
+                size="md"
+                material="clear"
                 onClick={() => setActiveTab("models")}
-                className="ui-btn"
               >
                 Back
-              </button>
-              <button
+              </GlassButton>
+              <GlassButton
                 type="submit"
+                size="md"
+                material="tinted"
+                className="bg-[var(--accent)] text-white"
                 disabled={uploading || !uploadFile}
-                className="ui-btn-primary"
               >
                 {uploading ? "Importing Weights..." : "Import Model Weights"}
-              </button>
+              </GlassButton>
             </div>
           </form>
         )}
@@ -550,20 +545,23 @@ export const ModelSelectorModal = memo(function ModelSelectorModal({ isOpen, onC
             </p>
 
             <div className="flex justify-end gap-2 pt-2 border-t border-[var(--line)]">
-              <button
+              <GlassButton
                 type="button"
+                size="md"
+                material="clear"
                 onClick={handleCancelDownload}
-                className="ui-btn"
               >
                 Cancel
-              </button>
-              <button
+              </GlassButton>
+              <GlassButton
                 type="button"
+                size="md"
+                material="tinted"
+                className="bg-[var(--accent)] text-white"
                 onClick={confirmDownload}
-                className="ui-btn-primary"
               >
                 Yes, Download
-              </button>
+              </GlassButton>
             </div>
           </div>
         </div>

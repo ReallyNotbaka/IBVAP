@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { GlassButton } from "@/components/liquid-glass";
 import { CameraIcon, VideoIcon } from "../components/Icons";
 
 export function EmptyState({
@@ -30,46 +31,56 @@ export function EmptyState({
 
           <div className="mt-6 grid gap-2.5">
             {onConnect ? (
-              <button
+              <GlassButton
                 type="button"
+                size="lg"
+                material="tinted"
                 onClick={onConnect}
                 data-testid="cta-connect-phone"
-                className="ui-btn-primary ui-btn-lg w-full"
+                className="w-full bg-[var(--accent)] text-white"
+                icon={<CameraIcon className="w-4 h-4" />}
+                iconPosition="start"
               >
-                <CameraIcon className="w-4 h-4" />
-                <span>Connect phone / CCTV camera</span>
-              </button>
+                Connect phone / CCTV camera
+              </GlassButton>
             ) : (
-              <Link
-                to="/connect/phone"
+              <GlassButton
+                asChild
+                size="lg"
+                material="tinted"
                 data-testid="cta-connect-phone"
-                className="ui-btn-primary ui-btn-lg w-full"
+                className="w-full bg-[var(--accent)] text-white"
+                icon={<CameraIcon className="w-4 h-4" />}
+                iconPosition="start"
               >
-                <CameraIcon className="w-4 h-4" />
-                <span>Connect phone / CCTV camera</span>
-              </Link>
+                <Link to="/connect/phone">Connect phone / CCTV camera</Link>
+              </GlassButton>
             )}
 
-            <Link
-              to="/use/footage"
+            <GlassButton
+              asChild
+              size="lg"
+              material="clear"
               data-testid="cta-use-footage"
-              className="ui-btn ui-btn-lg w-full"
+              className="w-full"
+              icon={<VideoIcon className="w-4 h-4 text-[var(--ink-muted)]" />}
+              iconPosition="start"
             >
-              <VideoIcon className="w-4 h-4 text-[var(--ink-muted)]" />
-              <span>Use video footage</span>
-            </Link>
+              <Link to="/use/footage">Use video footage</Link>
+            </GlassButton>
           </div>
 
           <div className="mt-4 flex justify-center">
-            <button
+            <GlassButton
               type="button"
+              size="sm"
+              material="clear"
               onClick={() => setOtherOpen((v) => !v)}
               aria-expanded={otherOpen}
               data-testid="cta-other-ip"
-              className="ui-btn ui-btn-ghost ui-btn-compact text-xs"
             >
               {otherOpen ? "Hide supported protocols" : "Other IP camera options"}
-            </button>
+            </GlassButton>
           </div>
 
           {otherOpen && (

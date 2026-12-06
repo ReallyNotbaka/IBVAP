@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { GlassButton } from "@/components/liquid-glass";
+import { GlassToaster } from "@/components/liquid-glass/glass-toast";
 import { Topbar } from "./components/Topbar";
 import { ConnectModal } from "./components/ConnectModal";
 import { WatchlistModal } from "./components/WatchlistModal";
@@ -43,13 +45,15 @@ function SourceState({ error, onRetry }: { error?: boolean; onRetry?: () => void
           The camera registry could not be reached. Verify the API service is running and try again.
         </p>
         {error && onRetry && (
-          <button
+          <GlassButton
             type="button"
+            size="lg"
+            material="tinted"
             onClick={onRetry}
-            className="ui-btn-primary ui-btn-lg mt-6"
+            className="mt-6 bg-[var(--accent)] text-white"
           >
             Try again
-          </button>
+          </GlassButton>
         )}
       </div>
     </div>
@@ -132,6 +136,7 @@ function AppShell() {
       />
       <ModelSelectorModal isOpen={modelsOpen} onClose={() => setModelsOpen(false)} />
       <SettingsModal isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <GlassToaster side="bottom" align="end" />
     </div>
   );
 }

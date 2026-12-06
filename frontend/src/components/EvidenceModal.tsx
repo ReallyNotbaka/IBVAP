@@ -4,6 +4,7 @@ import { DownloadIcon, CrosshairIcon, VideoIcon, UserIcon } from "./Icons";
 import type { TargetInspectData } from "./CameraTile";
 import { ModalShell } from "./ui/ModalShell";
 import { MetricCell } from "./ui/MetricStrip";
+import { GlassButton, GlassButtonGroup, GlassButtonGroupItem } from "@/components/liquid-glass";
 
 export interface EvidenceModalProps {
   isOpen: boolean;
@@ -90,25 +91,28 @@ export const EvidenceModal = memo(function EvidenceModal({
       footer={
         <>
           {onInspectTarget ? (
-            <button
+            <GlassButton
               type="button"
+              size="md"
+              material="clear"
+              icon={<UserIcon className="w-3.5 h-3.5 text-[var(--accent)]" />}
               onClick={handleEnrollTarget}
-              className="ui-btn"
             >
-              <UserIcon className="w-3.5 h-3.5 text-[var(--accent)]" />
-              <span>Enroll Target in Watchlist</span>
-            </button>
+              Enroll Target in Watchlist
+            </GlassButton>
           ) : (
             <div />
           )}
 
-          <button
+          <GlassButton
             type="button"
+            size="md"
+            material="tinted"
+            className="bg-[var(--accent)] text-white"
             onClick={onClose}
-            className="ui-btn-primary"
           >
             Close Dossier
-          </button>
+          </GlassButton>
         </>
       }
     >
@@ -116,43 +120,50 @@ export const EvidenceModal = memo(function EvidenceModal({
         {/* View Switcher & Download Row */}
         {(cropSrc || snapshotSrc) && (
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="ui-segment">
+            <GlassButtonGroup size="sm" material="clear" aria-label="Evidence image view">
               {cropSrc && (
-                <button
+                <GlassButtonGroupItem
                   type="button"
                   onClick={() => {
                     setImgError(false);
                     setActiveView("crop");
                   }}
-                  className={`ui-segment-btn ${effectiveView === "crop" ? "active" : ""}`}
+                  aria-pressed={effectiveView === "crop"}
+                  className={effectiveView === "crop" ? "font-semibold text-[var(--accent)]" : "text-[var(--ink-muted)]"}
                 >
                   Target Focal Crop
-                </button>
+                </GlassButtonGroupItem>
               )}
               {snapshotSrc && (
-                <button
+                <GlassButtonGroupItem
                   type="button"
                   onClick={() => {
                     setImgError(false);
                     setActiveView("snapshot");
                   }}
-                  className={`ui-segment-btn ${effectiveView === "snapshot" ? "active" : ""}`}
+                  aria-pressed={effectiveView === "snapshot"}
+                  className={effectiveView === "snapshot" ? "font-semibold text-[var(--accent)]" : "text-[var(--ink-muted)]"}
                 >
                   Full Frame Snapshot
-                </button>
+                </GlassButtonGroupItem>
               )}
-            </div>
+            </GlassButtonGroup>
 
             {currentImage && (
-              <a
-                href={currentImage}
-                download={`evidence_${event.id}_${effectiveView}.jpg`}
-                className="ui-btn ui-btn-compact"
-                title="Download high-resolution forensic image"
+              <GlassButton
+                asChild
+                size="sm"
+                material="clear"
+                icon={<DownloadIcon className="w-3.5 h-3.5 text-[var(--ink-muted)]" />}
               >
-                <DownloadIcon className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
-                <span>Save JPEG</span>
-              </a>
+                <a
+                  href={currentImage}
+                  download={`evidence_${event.id}_${effectiveView}.jpg`}
+                  title="Download high-resolution forensic image"
+                >
+                  Save JPEG
+                </a>
+              </GlassButton>
             )}
           </div>
         )}

@@ -2,6 +2,13 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
+import {
+  GlassButton,
+  GlassButtonGroup,
+  GlassButtonGroupItem,
+  GlassButtonGroupSeparator,
+} from "@/components/liquid-glass";
+import { toast } from "@/components/liquid-glass/glass-toast";
 import { deleteCameraFence, setCameraFence, useCameras, useWatchlist, useEvents } from "../lib/api";
 import { playTacticalAlert } from "../lib/audio";
 import { CameraTile, type TargetInspectData } from "../components/CameraTile";
@@ -328,17 +335,19 @@ export const Cockpit = memo(function Cockpit({
           {n > 0 && (
             <div className="control-pill-bar">
               {/* Left: Active Sensor, Fence Controls & Tactical Views */}
-              <div className="flex items-center gap-1.5 flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap">
                 {soloCamera ? (
-                  <button
+                  <GlassButton
                     type="button"
+                    size="sm"
+                    material="clear"
                     onClick={handleExitSolo}
-                    className="ui-btn ui-btn-compact"
                     title="Exit Theater Solo Mode"
+                    icon={<CompressIcon className="w-3.5 h-3.5" />}
+                    iconPosition="start"
                   >
-                    <CompressIcon className="w-3.5 h-3.5" />
-                    <span>Exit Solo ({soloCamera.name})</span>
-                  </button>
+                    Exit Solo ({soloCamera.name})
+                  </GlassButton>
                 ) : (
                   <span className="inline-flex items-center gap-2 px-2 py-1 text-xs font-semibold text-[var(--ink-strong)]">
                     <span className="h-2 w-2 rounded-full bg-[var(--ok)]" />
@@ -346,22 +355,29 @@ export const Cockpit = memo(function Cockpit({
                   </span>
                 )}
 
-                <div className="h-4 w-px bg-[var(--line)] mx-1" />
+                <div className="h-4 w-px bg-[var(--line)]" />
 
                 {activeFenceCamera && (
                   <>
                     {(activeFenceCamera.fence?.polygon?.length ?? 0) > 0 && !drawingFenceFor && (
-                      <button
+                      <GlassButton
                         type="button"
+                        size="sm"
+                        material={showFence ? "tinted" : "clear"}
+                        className={showFence ? "bg-[var(--accent)] text-white" : ""}
                         onClick={handleToggleShowFence}
-                        className={showFence ? "ui-btn-active ui-btn-compact" : "ui-btn ui-btn-compact"}
                       >
                         {showFence ? "Hide fence" : "Show fence"}
-                      </button>
+                      </GlassButton>
                     )}
 
-                    <button
+                    <GlassButton
                       type="button"
+                      size="sm"
+                      material={drawingFenceFor === activeFenceCamera.id ? "tinted" : "clear"}
+                      className={
+                        drawingFenceFor === activeFenceCamera.id ? "bg-[var(--accent)] text-white" : ""
+                      }
                       onClick={() => {
                         setFenceSaveState("idle");
                         if (drawingFenceFor === activeFenceCamera.id) {
@@ -379,18 +395,13 @@ export const Cockpit = memo(function Cockpit({
                           }));
                         }
                       }}
-                      className={
-                        drawingFenceFor === activeFenceCamera.id
-                          ? "ui-btn-active ui-btn-compact"
-                          : "ui-btn ui-btn-compact"
-                      }
                     >
                       {drawingFenceFor === activeFenceCamera.id
                         ? "Cancel drawing"
                         : (activeFenceCamera.fence?.polygon?.length ?? 0) > 0
                         ? "Redraw fence"
                         : "Draw fence"}
-                    </button>
+                    </GlassButton>
 
                     {drawingFenceFor === activeFenceCamera.id && (
                       <>
@@ -403,34 +414,39 @@ export const Cockpit = memo(function Cockpit({
                             : ""}
                         </span>
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setFencePoints((prev) => {
-                              const pts = prev[activeFenceCamera.id] ?? [];
-                              return { ...prev, [activeFenceCamera.id]: pts.slice(0, -1) };
-                            });
-                          }}
-                          disabled={(fencePoints[activeFenceCamera.id]?.length ?? 0) === 0}
-                          className="ui-btn ui-btn-compact"
-                        >
-                          Undo point
-                        </button>
+                        <GlassButtonGroup aria-label="Fence point editing" size="sm" material="clear">
+                          <GlassButtonGroupItem
+                            type="button"
+                            onClick={() => {
+                              setFencePoints((prev) => {
+                                const pts = prev[activeFenceCamera.id] ?? [];
+                                return { ...prev, [activeFenceCamera.id]: pts.slice(0, -1) };
+                              });
+                            }}
+                            disabled={(fencePoints[activeFenceCamera.id]?.length ?? 0) === 0}
+                          >
+                            Undo point
+                          </GlassButtonGroupItem>
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setFencePoints((prev) => ({ ...prev, [activeFenceCamera.id]: [] }));
-                          }}
-                          disabled={(fencePoints[activeFenceCamera.id]?.length ?? 0) === 0}
-                          className="ui-btn ui-btn-compact"
-                        >
-                          Clear points
-                        </button>
+                          <GlassButtonGroupSeparator />
+
+                          <GlassButtonGroupItem
+                            type="button"
+                            onClick={() => {
+                              setFencePoints((prev) => ({ ...prev, [activeFenceCamera.id]: [] }));
+                            }}
+                            disabled={(fencePoints[activeFenceCamera.id]?.length ?? 0) === 0}
+                          >
+                            Clear points
+                          </GlassButtonGroupItem>
+                        </GlassButtonGroup>
 
                         {(fencePoints[activeFenceCamera.id]?.length ?? 0) >= 2 && (
-                          <button
+                          <GlassButton
                             type="button"
+                            size="sm"
+                            material="tinted"
+                            className="bg-[var(--accent)] text-white"
                             onClick={async () => {
                               const pts = fencePoints[activeFenceCamera.id] ?? [];
                               const fenceType = pts.length === 2 ? "line" : "polygon";
@@ -446,12 +462,15 @@ export const Cockpit = memo(function Cockpit({
                                   return next;
                                 });
                                 setFenceSaveState("saved");
+                                toast.success(
+                                  fenceType === "line" ? "Line tripwire saved" : "Polygon zone saved",
+                                );
                               } catch {
                                 setFenceSaveState("error");
+                                toast.error("Failed to save fence");
                               }
                             }}
                             disabled={fenceSaveState === "saving"}
-                            className="ui-btn-primary ui-btn-compact"
                           >
                             {fenceSaveState === "saving"
                               ? "Saving..."
@@ -462,14 +481,17 @@ export const Cockpit = memo(function Cockpit({
                               : (fencePoints[activeFenceCamera.id]?.length ?? 0) === 2
                               ? "Save line fence"
                               : "Save polygon fence"}
-                          </button>
+                          </GlassButton>
                         )}
                       </>
                     )}
 
                     {(activeFenceCamera.fence?.polygon?.length ?? 0) > 0 && !drawingFenceFor && (
-                      <button
+                      <GlassButton
                         type="button"
+                        size="sm"
+                        material="tinted"
+                        className="bg-[var(--signal)] text-white"
                         onClick={async () => {
                           setFenceDeleteError("");
                           try {
@@ -480,6 +502,7 @@ export const Cockpit = memo(function Cockpit({
                               return next;
                             });
                             await qc.invalidateQueries({ queryKey: ["cameras"] });
+                            toast.info("Fence removed");
                           } catch (err) {
                             setFenceDeleteError(
                               err instanceof Error && err.message
@@ -488,10 +511,9 @@ export const Cockpit = memo(function Cockpit({
                             );
                           }
                         }}
-                        className="ui-btn-danger ui-btn-compact"
                       >
                         Delete fence
-                      </button>
+                      </GlassButton>
                     )}
                     {fenceDeleteError && (
                       <span role="alert" className="text-[11px] font-medium text-[var(--signal)]">
@@ -501,112 +523,122 @@ export const Cockpit = memo(function Cockpit({
                   </>
                 )}
 
-                <div className="h-4 w-px bg-[var(--line)] mx-1" />
-
-                <button
-                  type="button"
-                  onClick={() => setRadarOpen(true)}
-                  className="ui-btn ui-btn-compact"
-                >
-                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--ok)]" />
-                  <span>BEV Radar</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSitrepOpen(true)}
-                  className="ui-btn ui-btn-compact"
-                >
-                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-                  <span>Military SITREP</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDossierOpen(true)}
-                  className="ui-btn ui-btn-compact"
-                >
-                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--warn)]" />
-                  <span>Target Dossier</span>
-                </button>
+                <div role="group" aria-label="Tactical modules" className="flex flex-wrap items-center gap-2 max-w-full">
+                  <GlassButton type="button" size="sm" material="clear" onClick={() => setRadarOpen(true)}>
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--ok)]" />
+                    <span>BEV Radar</span>
+                  </GlassButton>
+                  <GlassButton type="button" size="sm" material="clear" onClick={() => setSitrepOpen(true)}>
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                    <span>Military SITREP</span>
+                  </GlassButton>
+                  <GlassButton type="button" size="sm" material="clear" onClick={() => setDossierOpen(true)}>
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--warn)]" />
+                    <span>Target Dossier</span>
+                  </GlassButton>
+                </div>
               </div>
 
               {/* Right: Overlay Presets & Layer Toggles */}
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <div className="ui-segment">
-                  <button
+              <div className="flex items-center gap-2 flex-wrap">
+                <GlassButtonGroup aria-label="Overlay presets" size="sm" material="clear" className="max-w-full overflow-x-auto">
+                  <GlassButtonGroupItem
                     type="button"
+                    aria-pressed={preset === "clean"}
                     onClick={() => setPreset("clean")}
-                    className={`ui-segment-btn ${preset === "clean" ? "active-accent" : ""}`}
+                    className={
+                      preset === "clean" ? "bg-[var(--accent)] text-white font-semibold" : ""
+                    }
                   >
                     Clean
-                  </button>
-                  <button
+                  </GlassButtonGroupItem>
+                  <GlassButtonGroupItem
                     type="button"
+                    aria-pressed={preset === "all"}
                     onClick={() => setPreset("all")}
-                    className={`ui-segment-btn ${preset === "all" ? "active-accent" : ""}`}
+                    className={
+                      preset === "all" ? "bg-[var(--accent)] text-white font-semibold" : ""
+                    }
                   >
                     All Data
-                  </button>
-                  <button
+                  </GlassButtonGroupItem>
+                  <GlassButtonGroupItem
                     type="button"
+                    aria-pressed={preset === "alerts"}
                     onClick={() => setPreset("alerts")}
-                    className={`ui-segment-btn ${preset === "alerts" ? "active-signal" : ""}`}
+                    className={
+                      preset === "alerts" ? "bg-[var(--signal)] text-white font-semibold" : ""
+                    }
                   >
                     Alerts Only
-                  </button>
-                </div>
+                  </GlassButtonGroupItem>
+                </GlassButtonGroup>
 
-                <button
-                  type="button"
-                  onClick={() => setShowPeople((v) => !v)}
-                  aria-pressed={showPeople}
-                  className={showPeople ? "ui-btn-active ui-btn-compact" : "ui-btn ui-btn-compact"}
-                >
-                  <UserIcon className="w-3.5 h-3.5" />
-                  <span>People</span>
-                </button>
+                <GlassButtonGroup aria-label="Overlay layers" size="sm" material="clear" className="max-w-full overflow-x-auto">
+                  <GlassButtonGroupItem
+                    type="button"
+                    onClick={() => setShowPeople((v) => !v)}
+                    aria-pressed={showPeople}
+                    className={
+                      showPeople ? "bg-[var(--accent-soft)] text-[var(--accent)]" : ""
+                    }
+                  >
+                    <UserIcon className="w-3.5 h-3.5" />
+                    <span>People</span>
+                  </GlassButtonGroupItem>
 
-                <button
-                  type="button"
-                  onClick={() => setShowFaces((v) => !v)}
-                  aria-pressed={showFaces}
-                  className={showFaces ? "ui-btn-active ui-btn-compact" : "ui-btn ui-btn-compact"}
-                >
-                  <FaceIcon className="w-3.5 h-3.5" />
-                  <span>Faces</span>
-                </button>
+                  <GlassButtonGroupItem
+                    type="button"
+                    onClick={() => setShowFaces((v) => !v)}
+                    aria-pressed={showFaces}
+                    className={
+                      showFaces ? "bg-[var(--accent-soft)] text-[var(--accent)]" : ""
+                    }
+                  >
+                    <FaceIcon className="w-3.5 h-3.5" />
+                    <span>Faces</span>
+                  </GlassButtonGroupItem>
 
-                <button
-                  type="button"
-                  onClick={() => setShowLabels((v) => !v)}
-                  aria-pressed={showLabels}
-                  className={showLabels ? "ui-btn-active ui-btn-compact" : "ui-btn ui-btn-compact"}
-                >
-                  <TagIcon className="w-3.5 h-3.5" />
-                  <span>Labels</span>
-                </button>
+                  <GlassButtonGroupItem
+                    type="button"
+                    onClick={() => setShowLabels((v) => !v)}
+                    aria-pressed={showLabels}
+                    className={
+                      showLabels ? "bg-[var(--accent-soft)] text-[var(--accent)]" : ""
+                    }
+                  >
+                    <TagIcon className="w-3.5 h-3.5" />
+                    <span>Labels</span>
+                  </GlassButtonGroupItem>
 
-                <button
-                  type="button"
-                  onClick={() => setShowConfidence((v) => !v)}
-                  aria-pressed={showConfidence}
-                  className={showConfidence ? "ui-btn-active ui-btn-compact" : "ui-btn ui-btn-compact"}
-                >
-                  <PercentIcon className="w-3 h-3" />
-                  <span>Conf</span>
-                </button>
+                  <GlassButtonGroupItem
+                    type="button"
+                    onClick={() => setShowConfidence((v) => !v)}
+                    aria-pressed={showConfidence}
+                    className={
+                      showConfidence ? "bg-[var(--accent-soft)] text-[var(--accent)]" : ""
+                    }
+                  >
+                    <PercentIcon className="w-3 h-3" />
+                    <span>Conf</span>
+                  </GlassButtonGroupItem>
+                </GlassButtonGroup>
 
-                <button
+                <GlassButton
                   type="button"
+                  size="sm"
+                  material={drawerOpen ? "tinted" : "clear"}
                   onClick={handleToggleDrawer}
                   aria-expanded={drawerOpen}
-                  className={drawerOpen ? "ui-btn-active ui-btn-compact" : "ui-btn ui-btn-compact"}
+                  className={drawerOpen ? "bg-[var(--accent)] text-white" : ""}
+                  icon={<BellIcon className="w-3.5 h-3.5" />}
+                  iconPosition="start"
                 >
-                  <BellIcon className="w-3.5 h-3.5" />
                   <span>Alerts</span>
                   {alertCount > 0 && (
-                    <span className="ui-badge ui-badge-signal">{alertCount}</span>
+                    <span className="ui-badge ui-badge-signal ml-0.5">{alertCount}</span>
                   )}
-                </button>
+                </GlassButton>
               </div>
             </div>
           )}
@@ -650,14 +682,16 @@ export const Cockpit = memo(function Cockpit({
                     </p>
                   </div>
                 </div>
-                <button
+                <GlassButton
                   type="button"
+                  size="sm"
+                  material="clear"
                   onClick={() => setDrawerOpen(false)}
                   aria-label="Close"
-                  className="ui-btn ui-btn-ghost ui-btn-compact ui-btn-icon"
+                  className="w-8 !px-0"
                 >
                   <CloseIcon className="w-4 h-4" />
-                </button>
+                </GlassButton>
               </div>
 
               <div className="mt-4 space-y-2.5">
@@ -761,13 +795,15 @@ export const Cockpit = memo(function Cockpit({
               </div>
 
               <div className="pt-3.5 mt-4 border-t border-[var(--line)]">
-                <button
+                <GlassButton
                   type="button"
+                  size="md"
+                  material="clear"
                   onClick={() => setDrawerOpen(false)}
-                  className="ui-btn w-full"
+                  className="w-full"
                 >
                   Close Drawer
-                </button>
+                </GlassButton>
               </div>
             </div>
           </div>,

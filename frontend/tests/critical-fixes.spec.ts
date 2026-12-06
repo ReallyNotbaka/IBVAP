@@ -12,6 +12,9 @@ const CAM_A = { id: 'cam-a', name: 'Cam A', endpoint: 'http://1.1.1.1/video', ob
 const CAM_B = { id: 'cam-b', name: 'Cam B', endpoint: 'http://1.1.1.2/video', observed_state: 'STREAMING', stream_epoch: 1 };
 
 async function mockBase(page: Page): Promise<void> {
+  await page.route('**/api/v1/events/acknowledge', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'acknowledged' }) }),
+  );
   await page.route('**/api/v1/events*', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }),
   );
@@ -121,6 +124,9 @@ test('CSV escapes formulas', async ({ page }) => {
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([CAM_A]) }),
   );
   await mockBase(page);
+  await page.route('**/api/v1/events/acknowledge', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'acknowledged' }) }),
+  );
   await page.route('**/api/v1/events*', (route) =>
     route.fulfill({
       status: 200,
@@ -250,6 +256,9 @@ test('alerts render paginated /events envelope', async ({ page }) => {
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([CAM_A]) }),
   );
   await mockBase(page);
+  await page.route('**/api/v1/events/acknowledge', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'acknowledged' }) }),
+  );
   await page.route('**/api/v1/events*', (route) =>
     route.fulfill({
       status: 200,
@@ -321,6 +330,9 @@ test('alerts console normalizes RED/MEDIUM threat filters and acknowledges full 
   );
   await page.route('**/api/v1/watchlist', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }),
+  );
+  await page.route('**/api/v1/events/acknowledge', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'acknowledged' }) }),
   );
   await page.route('**/api/v1/events*', (route) =>
     route.fulfill({

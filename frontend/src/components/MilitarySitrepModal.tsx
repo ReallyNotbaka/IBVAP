@@ -2,6 +2,8 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useMilitarySitrep } from "../lib/api";
 import { ModalShell } from "./ui/ModalShell";
 import { MetricCell } from "./ui/MetricStrip";
+import { GlassButton } from "@/components/liquid-glass";
+import { toast } from "@/components/liquid-glass/glass-toast";
 
 export interface MilitarySitrepModalProps {
   isOpen: boolean;
@@ -48,6 +50,7 @@ export const MilitarySitrepModal = memo(function MilitarySitrepModal({
           window.clearTimeout(copyTimerRef.current);
         }
         setCopied(true);
+        toast.success("SITREP copied to clipboard");
         copyTimerRef.current = window.setTimeout(() => {
           copyTimerRef.current = null;
           setCopied(false);
@@ -92,14 +95,15 @@ export const MilitarySitrepModal = memo(function MilitarySitrepModal({
         </span>
       }
       headerActions={
-        <button
+        <GlassButton
           type="button"
+          size="sm"
+          material="clear"
           onClick={() => void refetch()}
           disabled={isFetching}
-          className="ui-btn ui-btn-compact"
         >
           {isFetching ? "Generating..." : "Regenerate"}
-        </button>
+        </GlassButton>
       }
       maxWidth="56rem"
       footer={
@@ -108,20 +112,23 @@ export const MilitarySitrepModal = memo(function MilitarySitrepModal({
             STATION: {sitrep?.unit_station || "--"}
           </span>
           <div className="flex items-center gap-2 ml-auto">
-            <button
+            <GlassButton
               type="button"
+              size="md"
+              material="clear"
               onClick={handleCopy}
-              className="ui-btn"
             >
               {copied ? "✓ Copied to Clipboard" : "Copy SITREP (STANAG)"}
-            </button>
-            <button
+            </GlassButton>
+            <GlassButton
               type="button"
+              size="md"
+              material="tinted"
+              className="bg-[var(--accent)] text-white"
               onClick={handleDownload}
-              className="ui-btn-primary"
             >
               Download Report (.txt)
-            </button>
+            </GlassButton>
           </div>
         </>
       }
@@ -162,9 +169,9 @@ export const MilitarySitrepModal = memo(function MilitarySitrepModal({
           ) : isError ? (
             <div role="alert" className="flex flex-col items-center justify-center h-48 gap-3 text-[var(--signal)]">
               <span>{error instanceof Error && error.message ? error.message : "Failed to generate SITREP."}</span>
-              <button type="button" onClick={() => void refetch()} className="ui-btn ui-btn-compact">
+              <GlassButton type="button" size="sm" material="clear" onClick={() => void refetch()}>
                 Retry
-              </button>
+              </GlassButton>
             </div>
           ) : (
             <pre className="whitespace-pre-wrap font-mono text-[11px] sm:text-xs">

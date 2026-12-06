@@ -1178,9 +1178,9 @@ export const CameraTile = memo(function CameraTile({
                     fill={idx === 0 && fenceDrawing ? "#22c55e" : fenceDrawing ? "#eab308" : "#c084fc"}
                     stroke="#000"
                     strokeWidth="0.8"
-                    className={fenceDrawing ? "pointer-events-auto cursor-pointer" : ""}
+                    className={fenceDrawing && idx < fencePoints.length - 1 ? "pointer-events-auto cursor-pointer" : ""}
                     onClick={
-                      fenceDrawing && onRemoveFencePoint
+                      fenceDrawing && onRemoveFencePoint && idx < fencePoints.length - 1
                         ? (e) => {
                             e.stopPropagation();
                             if (Date.now() - lastFenceAddAtRef.current < 320) {

@@ -3,6 +3,7 @@ import { useTacticalRadar } from "../lib/api";
 import { CrosshairIcon } from "./Icons";
 import { RadarCalibrationModal } from "./RadarCalibrationModal";
 import { ModalShell } from "./ui/ModalShell";
+import { GlassButton } from "@/components/liquid-glass";
 
 export interface TacticalRadarModalProps {
   isOpen: boolean;
@@ -92,15 +93,16 @@ export const TacticalRadarModal = memo(function TacticalRadarModal({
               <span className="ui-badge ui-badge-warn">{threatCounts.high} SUSPECT</span>
               <span className="ui-badge ui-badge-ok">{threatCounts.total} BLIPS</span>
             </div>
-            <button
+            <GlassButton
               type="button"
+              size="sm"
+              material="clear"
+              icon={<CrosshairIcon className="w-3.5 h-3.5 text-[var(--accent)]" />}
               onClick={() => setCalibrationOpen(true)}
-              className="ui-btn ui-btn-compact"
               title="Calibrate 4-point homography for radar"
             >
-              <CrosshairIcon className="w-3.5 h-3.5 text-[var(--accent)]" />
-              <span>Calibrate Camera</span>
-            </button>
+              Calibrate Camera
+            </GlassButton>
           </div>
         }
       >
@@ -319,13 +321,14 @@ export const TacticalRadarModal = memo(function TacticalRadarModal({
                     Bearing {selectedBlip.bearing_deg}° @ {selectedBlip.distance_m}m
                   </div>
                 </div>
-                <button
+                <GlassButton
                   type="button"
+                  size="sm"
+                  material="clear"
                   onClick={() => setLockedTarget(null)}
-                  className="ui-btn ui-btn-compact"
                 >
                   Clear Lock
-                </button>
+                </GlassButton>
               </div>
             )}
           </div>

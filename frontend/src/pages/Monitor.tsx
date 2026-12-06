@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { GlassTabs } from "@/components/liquid-glass";
 import { base, fetchCameras, fetchEvents, type Camera, type EventItem } from "../lib/api";
 import { PageHeader } from "../components/ui/PageHeader";
 import { VideoIcon } from "../components/Icons";
@@ -30,21 +31,17 @@ export function Monitor() {
           </span>
         }
         actions={
-          <div className="flex items-center gap-2">
-            <label htmlFor="legacy-overlay-mode" className="text-xs font-semibold text-[var(--ink-muted)]">
-              Overlay
-            </label>
-            <select
-              id="legacy-overlay-mode"
-              value={overlay}
-              onChange={(e) => setOverlay(e.target.value as typeof overlay)}
-              className="ui-select !w-auto text-xs font-semibold"
-            >
-              <option value="minimal">Minimal</option>
-              <option value="operational">Operational</option>
-              <option value="diagnostic">Diagnostic</option>
-            </select>
-          </div>
+          <GlassTabs
+            aria-label="Overlay mode"
+            size="sm"
+            value={overlay}
+            onValueChange={setOverlay}
+            options={[
+              { value: "minimal", label: "Minimal" },
+              { value: "operational", label: "Operational" },
+              { value: "diagnostic", label: "Diagnostic" },
+            ]}
+          />
         }
       />
 

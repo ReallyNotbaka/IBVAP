@@ -1,5 +1,11 @@
 import { memo, useState, useEffect, useId, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { GlassButton, GlassButtonGroup, GlassButtonGroupItem } from "@/components/liquid-glass";
+import { GlassInput } from "@/components/liquid-glass/glass-input";
+import { GlassSelect } from "@/components/liquid-glass/glass-select";
+import { Switch } from "@/components/liquid-glass/controls/Switch";
+import { RangeSlider } from "@/components/liquid-glass/controls/RangeSlider";
+import { toast } from "@/components/liquid-glass/glass-toast";
 import {
   DEFAULT_ALLOWED_STREAM_PORTS,
   fetchSystemSettings,
@@ -9,16 +15,15 @@ import {
 } from "../lib/api";
 import { SettingsIcon, SlidersIcon, SparkIcon } from "./Icons";
 import { ModalShell } from "./ui/ModalShell";
+import { GlassTabBar } from "./ui/GlassTabBar";
 import { PortAllowlistField } from "./ui/PortAllowlistField";
-import { handleTabListKeyDown } from "../lib/a11y";
 import {
   getThemePreference,
+  resolveIsDark,
   setThemePreference,
   subscribeThemeChange,
   type ThemePreference,
 } from "../lib/theme";
-
-const SETTINGS_TABS = ["c2", "engine"] as const;
 
 function validateWebhookUrlInput(raw: string, enabled: boolean): string | null {
   const trimmed = raw.trim();
@@ -49,11 +54,6 @@ export const SettingsModal = memo(function SettingsModal({ isOpen, onClose }: Se
   const panelEngineId = useId();
   const webhookInputId = useId();
   const webhookErrorId = useId();
-  const relayActiveId = useId();
-  const severitySelectId = useId();
-  const confRangeId = useId();
-  const loiterRangeId = useId();
-  const webhookInputRef = useRef<HTMLInputElement | null>(null);
 
   const { data: settings } = useQuery({
     queryKey: ["system-settings"],
@@ -70,10 +70,12 @@ export const SettingsModal = memo(function SettingsModal({ isOpen, onClose }: Se
   const [loiterCooldown, setLoiterCooldown] = useState(10.0);
   const [allowedPorts, setAllowedPorts] = useState<number[]>(DEFAULT_ALLOWED_STREAM_PORTS);
   const [themePref, setThemePref] = useState<ThemePreference>(() => getThemePreference());
+  const [isDark, setIsDark] = useState<boolean>(() => resolveIsDark(getThemePreference()));
 
   useEffect(() => {
-    return subscribeThemeChange((pref) => {
+    return subscribeThemeChange((pref, nextDark) => {
       setThemePref(pref);
+      setIsDark(nextDark);
     });
   }, []);
 
@@ -127,6 +129,7 @@ export const SettingsModal = memo(function SettingsModal({ isOpen, onClose }: Se
       qc.invalidateQueries({ queryKey: ["system-settings"] });
       setSaveIsError(false);
       setSaveStatus("Settings saved successfully.");
+      toast.success("Settings saved");
       saveTimerRef.current = window.setTimeout(() => {
         saveTimerRef.current = null;
         setSaveStatus(null);
@@ -151,7 +154,7 @@ export const SettingsModal = memo(function SettingsModal({ isOpen, onClose }: Se
       setSaveIsError(true);
       setSaveStatus(urlErr);
       setActiveTab("c2");
-      requestAnimationFrame(() => webhookInputRef.current?.focus());
+      requestAnimationFrame(() => document.getElementById(webhookInputId)?.focus());
       return;
     }
     setWebhookError(null);
@@ -173,7 +176,7 @@ export const SettingsModal = memo(function SettingsModal({ isOpen, onClose }: Se
     if (urlErr) {
       setWebhookError(urlErr);
       setTestResult({ loading: false, success: false, message: urlErr });
-      webhookInputRef.current?.focus();
+      document.getElementById(webhookInputId)?.focus();
       return;
     }
     setWebhookError(null);
@@ -205,40 +208,28 @@ export const SettingsModal = memo(function SettingsModal({ isOpen, onClose }: Se
       icon={<SettingsIcon className="w-5 h-5" />}
       maxWidth="42rem"
       tabs={
-        <div
-          role="tablist"
-          aria-label="Configuration sections"
-          onKeyDown={(e) => handleTabListKeyDown(e, SETTINGS_TABS, activeTab, setActiveTab)}
-          className="ui-tabs border-b-0"
-        >
-          <button
-            type="button"
-            role="tab"
-            id={tabC2Id}
-            aria-selected={activeTab === "c2"}
-            aria-controls={panelC2Id}
-            tabIndex={activeTab === "c2" ? 0 : -1}
-            onClick={() => setActiveTab("c2")}
-            className={`ui-tab ${activeTab === "c2" ? "active" : ""}`}
-          >
-            <SparkIcon className="w-3.5 h-3.5 text-[var(--signal)]" />
-            <span>C2 Webhook Relay</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            id={tabEngineId}
-            aria-selected={activeTab === "engine"}
-            aria-controls={panelEngineId}
-            tabIndex={activeTab === "engine" ? 0 : -1}
-            onClick={() => setActiveTab("engine")}
-            className={`ui-tab ${activeTab === "engine" ? "active" : ""}`}
-          >
-            <SlidersIcon className="w-3.5 h-3.5 text-[var(--accent)]" />
-            <span>Detection Parameters</span>
-          </button>
-        </div>
+        <GlassTabBar
+          ariaLabel="Configuration sections"
+          size="md"
+          value={activeTab}
+          onValueChange={setActiveTab}
+          options={[
+            {
+              value: "c2" as const,
+              id: tabC2Id,
+              controls: panelC2Id,
+              icon: <SparkIcon className="w-3.5 h-3.5 text-[var(--signal)]" />,
+              label: "C2 Webhook Relay",
+            },
+            {
+              value: "engine" as const,
+              id: tabEngineId,
+              controls: panelEngineId,
+              icon: <SlidersIcon className="w-3.5 h-3.5 text-[var(--accent)]" />,
+              label: "Detection Parameters",
+            },
+          ]}
+        />
       }
       footer={
         <>
@@ -250,53 +241,50 @@ export const SettingsModal = memo(function SettingsModal({ isOpen, onClose }: Se
           </div>
 
           <div className="flex items-center gap-2 ml-auto">
-            <button
-              type="button"
-              onClick={onClose}
-              className="ui-btn"
-            >
+            <GlassButton type="button" size="md" material="clear" onClick={onClose}>
               Cancel
-            </button>
-            <button
+            </GlassButton>
+            <GlassButton
               type="button"
+              size="md"
+              material="tinted"
+              className="bg-[var(--accent)] text-white"
               onClick={handleSave}
               disabled={saveMutation.isPending}
-              className="ui-btn-primary"
             >
               {saveMutation.isPending ? "Saving..." : "Save Settings"}
-            </button>
+            </GlassButton>
           </div>
         </>
       }
     >
       {activeTab === "c2" ? (
         <div role="tabpanel" id={panelC2Id} aria-labelledby={tabC2Id} className="space-y-4">
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-3">
               <label htmlFor={webhookInputId} className="text-xs font-semibold text-[var(--ink-strong)]">
                 C2 Webhook Endpoint
               </label>
-              <label htmlFor={relayActiveId} className="flex items-center gap-2 text-xs text-[var(--ink-muted)] cursor-pointer select-none">
-                <input
-                  id={relayActiveId}
-                  type="checkbox"
-                  checked={webhookEnabled}
-                  onChange={(e) => {
-                    setWebhookEnabled(e.target.checked);
-                    if (!e.target.checked) setWebhookError(null);
-                  }}
-                  className="h-3.5 w-3.5 cursor-pointer"
-                />
-                <span>Relay Active</span>
-              </label>
+              <Switch
+                checked={webhookEnabled}
+                onChange={(next) => {
+                  setWebhookEnabled(next);
+                  if (!next) setWebhookError(null);
+                }}
+                label="Relay Active"
+                size="sm"
+                labelSide="left"
+                color={isDark ? "#3898ff" : "#0077ed"}
+                theme={isDark ? "dark" : "light"}
+              />
             </div>
-            <input
-              ref={webhookInputRef}
+            <GlassInput
               id={webhookInputId}
+              size="md"
               type="url"
               value={webhookUrl}
-              onChange={(e) => {
-                setWebhookUrl(e.target.value);
+              onValueChange={(next) => {
+                setWebhookUrl(next);
                 if (webhookError) setWebhookError(null);
                 setTestResult(null);
                 setSaveStatus(null);
@@ -308,7 +296,7 @@ export const SettingsModal = memo(function SettingsModal({ isOpen, onClose }: Se
               aria-invalid={webhookError ? "true" : "false"}
               aria-describedby={webhookError ? webhookErrorId : undefined}
               placeholder="https://discord.com/api/webhooks/... or https://c2.defense.gov/api/v1/alerts"
-              className="ui-input font-mono"
+              className="w-full font-mono"
             />
             {webhookError && (
               <p id={webhookErrorId} role="alert" className="text-[11px] font-medium text-[var(--signal)]">
@@ -320,33 +308,31 @@ export const SettingsModal = memo(function SettingsModal({ isOpen, onClose }: Se
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <label htmlFor={severitySelectId} className="text-xs font-semibold text-[var(--ink-strong)]">
-                Minimum Dispatch Severity
-              </label>
-              <select
-                id={severitySelectId}
-                value={minSeverity}
-                onChange={(e) => setMinSeverity(e.target.value as any)}
-                className="ui-select w-full cursor-pointer"
-              >
-                <option value="CRITICAL">CRITICAL ONLY (Watchlist Matches)</option>
-                <option value="HIGH">HIGH & CRITICAL (Intrusions + Watchlist)</option>
-                <option value="ALL">ALL INCIDENTS (Including Loitering)</option>
-              </select>
-            </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+            <GlassSelect
+              label="Minimum Dispatch Severity"
+              value={minSeverity}
+              onValueChange={(v) => {
+                if (v) setMinSeverity(v as "ALL" | "HIGH" | "CRITICAL");
+              }}
+              className="w-full"
+              options={[
+                { value: "CRITICAL", label: "CRITICAL ONLY (Watchlist Matches)" },
+                { value: "HIGH", label: "HIGH & CRITICAL (Intrusions + Watchlist)" },
+                { value: "ALL", label: "ALL INCIDENTS (Including Loitering)" },
+              ]}
+            />
 
-            <div className="flex flex-col justify-end">
-              <button
-                type="button"
-                onClick={handleTestWebhook}
-                disabled={testResult?.loading || !webhookUrl}
-                className="ui-btn w-full"
-              >
-                {testResult?.loading ? "Sending Test Ping..." : "Send Test Dispatch Ping"}
-              </button>
-            </div>
+            <GlassButton
+              type="button"
+              size="lg"
+              material="clear"
+              onClick={handleTestWebhook}
+              disabled={testResult?.loading || !webhookUrl}
+              className="w-full"
+            >
+              {testResult?.loading ? "Sending Test Ping..." : "Send Test Dispatch Ping"}
+            </GlassButton>
           </div>
 
           {testResult && (
@@ -364,7 +350,7 @@ export const SettingsModal = memo(function SettingsModal({ isOpen, onClose }: Se
           )}
         </div>
       ) : (
-        <div role="tabpanel" id={panelEngineId} aria-labelledby={tabEngineId} className="space-y-5">
+        <div role="tabpanel" id={panelEngineId} aria-labelledby={tabEngineId} className="space-y-4">
           <div className="ui-panel p-4 flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="text-xs font-semibold text-[var(--ink-strong)]">Interface Color Scheme</div>
@@ -372,40 +358,42 @@ export const SettingsModal = memo(function SettingsModal({ isOpen, onClose }: Se
                 Match your OS appearance or override light/dark mode across tabs.
               </p>
             </div>
-            <div role="group" aria-label="Color scheme preference" className="ui-segment">
+            <GlassButtonGroup aria-label="Color scheme preference" size="sm" material="clear">
               {(["system", "light", "dark"] as const).map((opt) => (
-                <button
+                <GlassButtonGroupItem
                   key={opt}
                   type="button"
                   data-testid={`theme-pref-${opt}`}
                   aria-pressed={themePref === opt}
                   onClick={() => setThemePreference(opt)}
-                  className={`ui-segment-btn capitalize ${themePref === opt ? "active" : ""}`}
+                  className={`capitalize ${
+                    themePref === opt ? "bg-[var(--accent)] text-white font-semibold" : ""
+                  }`}
                 >
                   {opt}
-                </button>
+                </GlassButtonGroupItem>
               ))}
-            </div>
+            </GlassButtonGroup>
           </div>
 
           <div className="ui-panel p-4 space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <label htmlFor={confRangeId} className="font-semibold text-[var(--ink-strong)]">
-                Object Detection Confidence
-              </label>
+              <span className="font-semibold text-[var(--ink-strong)]">Object Detection Confidence</span>
               <span className="font-mono font-bold text-[var(--accent)]">
                 {Math.round(confThreshold * 100)}%
               </span>
             </div>
-            <input
-              id={confRangeId}
-              type="range"
-              min="0.2"
-              max="0.85"
-              step="0.05"
+            <RangeSlider
+              label=""
+              min={0.2}
+              max={0.85}
+              step={0.05}
               value={confThreshold}
-              onChange={(e) => setConfThreshold(parseFloat(e.target.value))}
-              className="w-full cursor-pointer"
+              onChange={setConfThreshold}
+              showValue={false}
+              size="md"
+              color={isDark ? "#3898ff" : "#0077ed"}
+              theme={isDark ? "dark" : "light"}
             />
             <p className="text-[11px] text-[var(--ink-muted)]">
               Lower values increase sensitivity on distant intruders; higher values reduce false alarms.
@@ -414,22 +402,22 @@ export const SettingsModal = memo(function SettingsModal({ isOpen, onClose }: Se
 
           <div className="ui-panel p-4 space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <label htmlFor={loiterRangeId} className="font-semibold text-[var(--ink-strong)]">
-                Loitering Cooldown Window
-              </label>
+              <span className="font-semibold text-[var(--ink-strong)]">Loitering Cooldown Window</span>
               <span className="font-mono font-bold text-[var(--accent)]">
                 {loiterCooldown}s
               </span>
             </div>
-            <input
-              id={loiterRangeId}
-              type="range"
-              min="5"
-              max="60"
-              step="5"
+            <RangeSlider
+              label=""
+              min={5}
+              max={60}
+              step={5}
               value={loiterCooldown}
-              onChange={(e) => setLoiterCooldown(parseFloat(e.target.value))}
-              className="w-full cursor-pointer"
+              onChange={setLoiterCooldown}
+              showValue={false}
+              size="md"
+              color={isDark ? "#3898ff" : "#0077ed"}
+              theme={isDark ? "dark" : "light"}
             />
             <p className="text-[11px] text-[var(--ink-muted)]">
               Minimum stationary dwelling duration in seconds before triggering suspicious loitering alarms.

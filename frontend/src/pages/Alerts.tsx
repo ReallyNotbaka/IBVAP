@@ -1,5 +1,13 @@
 import { useState, useMemo } from "react";
 import {
+  GlassButton,
+  GlassButtonGroup,
+  GlassButtonGroupItem,
+  GlassButtonGroupSeparator,
+} from "@/components/liquid-glass";
+import { GlassInput } from "@/components/liquid-glass/glass-input";
+import { Checkbox } from "@/components/liquid-glass/controls/Checkbox";
+import {
   useEvents,
   clearEvents,
   acknowledgeEvents,
@@ -25,10 +33,9 @@ import {
 import { EvidenceModal } from "../components/EvidenceModal";
 import { SettingsModal } from "../components/SettingsModal";
 import { PageHeader } from "../components/ui/PageHeader";
-import { handleTabListKeyDown } from "../lib/a11y";
+import { GlassTabBar } from "../components/ui/GlassTabBar";
 
 type AlertTab = "all" | "watchlist" | "intrusions" | "exits" | "anpr" | "system";
-const ALERT_TAB_ORDER: readonly AlertTab[] = ["all", "watchlist", "intrusions", "exits", "anpr", "system"];
 
 const NOISY_FOV_TYPES_LIST = ["target_entered", "target_exited", "target_lost"];
 const NOISY_FOV_TYPES = new Set(NOISY_FOV_TYPES_LIST);
@@ -382,62 +389,64 @@ export function Alerts() {
           ) : undefined
         }
         actions={
-          <>
-            <label className="inline-flex h-8 items-center gap-2 rounded-[var(--r-control)] border border-[var(--line)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--ink)] cursor-pointer select-none hover:border-[var(--line-strong)] transition-colors">
-              <input
-                type="checkbox"
-                checked={dedupEnabled}
-                onChange={(e) => setDedupEnabled(e.target.checked)}
-                className="h-3.5 w-3.5 cursor-pointer"
-              />
-              <span>Debounce Rapid Events</span>
-            </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <Checkbox
+              checked={dedupEnabled}
+              onChange={setDedupEnabled}
+              label="Debounce Rapid Events"
+              size="sm"
+            />
 
-            <button
-              type="button"
-              onClick={() => {
-                setActionError("");
-                if (activeTab === "anpr") {
-                  void refetchAnpr();
-                } else {
-                  void refetch();
-                }
-              }}
-              className="ui-btn ui-btn-compact"
-            >
-              Refresh
-            </button>
+            <GlassButtonGroup aria-label="Alert actions" size="sm" material="clear">
+              <GlassButtonGroupItem
+                type="button"
+                onClick={() => {
+                  setActionError("");
+                  if (activeTab === "anpr") {
+                    void refetchAnpr();
+                  } else {
+                    void refetch();
+                  }
+                }}
+              >
+                Refresh
+              </GlassButtonGroupItem>
 
-            <button
-              type="button"
-              onClick={handleExportCSV}
-              disabled={activeTab === "anpr" ? anprSightings.length === 0 : filteredEvents.length === 0}
-              className="ui-btn ui-btn-compact"
-              title="Export filtered alerts to CSV incident report"
-            >
-              <DownloadIcon className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
-              <span>Export CSV</span>
-            </button>
+              <GlassButtonGroupSeparator />
 
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="ui-btn ui-btn-compact"
-              title="Configure C2 Webhook Relay & Sensitivity Parameters"
-            >
-              <SettingsIcon className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
-              <span>C2 & Settings</span>
-            </button>
+              <GlassButtonGroupItem
+                type="button"
+                onClick={handleExportCSV}
+                disabled={activeTab === "anpr" ? anprSightings.length === 0 : filteredEvents.length === 0}
+                title="Export filtered alerts to CSV incident report"
+              >
+                <DownloadIcon className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                <span>Export CSV</span>
+              </GlassButtonGroupItem>
 
-            <button
+              <GlassButtonGroupSeparator />
+
+              <GlassButtonGroupItem
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                title="Configure C2 Webhook Relay & Sensitivity Parameters"
+              >
+                <SettingsIcon className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                <span>C2 &amp; Settings</span>
+              </GlassButtonGroupItem>
+            </GlassButtonGroup>
+
+            <GlassButton
               type="button"
+              size="sm"
+              material="tinted"
+              className="bg-[var(--signal)] text-white"
               onClick={handleClearAll}
               disabled={isClearing || processedEvents.length === 0}
-              className="ui-btn-danger ui-btn-compact"
             >
               {isClearing ? "Clearing..." : "Clear Alerts"}
-            </button>
-          </>
+            </GlassButton>
+          </div>
         }
       />
 
@@ -476,62 +485,98 @@ export function Alerts() {
       )}
 
       {/* Categorized Tabs Bar */}
-      <div
-        role="tablist"
-        aria-label="Alert categories"
-        onKeyDown={(e) => handleTabListKeyDown(e, ALERT_TAB_ORDER, activeTab, setActiveTab)}
-        className="ui-tabs"
-      >
-        {[
-          { id: "all", label: "All Alerts", count: tabCounts.all, icon: BellIcon },
-          { id: "watchlist", label: "Watchlist Matches", count: tabCounts.watchlist, icon: CrosshairIcon },
-          { id: "intrusions", label: "Intrusions", count: tabCounts.intrusions, icon: AlertTriangleIcon },
-          { id: "exits", label: "Exits", count: tabCounts.exits, icon: ShieldCheckIcon },
-          { id: "anpr", label: "ANPR Sightings", count: tabCounts.anpr, icon: VideoIcon },
-          { id: "system", label: "System", count: tabCounts.system, icon: SparkIcon },
-        ].map((tab) => {
-          const isActive = activeTab === tab.id;
-          const Icon = tab.icon;
-          return (
-            <button
-              type="button"
-              key={tab.id}
-              id={`alerts-tab-${tab.id}`}
-              role="tab"
-              aria-selected={isActive}
-              aria-controls="alerts-tabpanel"
-              tabIndex={isActive ? 0 : -1}
-              onClick={() => setActiveTab(tab.id as AlertTab)}
-              className={`ui-tab ${isActive ? "active" : ""}`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{tab.label}</span>
-              <span
-                className={`ui-badge ${
-                  isActive
-                    ? "ui-badge-accent"
-                    : tab.count > 0
-                    ? ""
-                    : "opacity-75"
-                }`}
-              >
-                {tab.count}
+      <GlassTabBar
+        ariaLabel="Alert categories"
+        size="md"
+        value={activeTab}
+        onValueChange={setActiveTab}
+        options={[
+          {
+            value: "all" as const,
+            id: "alerts-tab-all",
+            controls: "alerts-tabpanel",
+            icon: <BellIcon className="w-3.5 h-3.5" />,
+            label: (
+              <span className="inline-flex items-center gap-1.5">
+                <span>All Alerts</span>
+                <span className="ui-badge">{tabCounts.all}</span>
               </span>
-            </button>
-          );
-        })}
-      </div>
+            ),
+          },
+          {
+            value: "watchlist" as const,
+            id: "alerts-tab-watchlist",
+            controls: "alerts-tabpanel",
+            icon: <CrosshairIcon className="w-3.5 h-3.5" />,
+            label: (
+              <span className="inline-flex items-center gap-1.5">
+                <span>Watchlist Matches</span>
+                <span className="ui-badge">{tabCounts.watchlist}</span>
+              </span>
+            ),
+          },
+          {
+            value: "intrusions" as const,
+            id: "alerts-tab-intrusions",
+            controls: "alerts-tabpanel",
+            icon: <AlertTriangleIcon className="w-3.5 h-3.5" />,
+            label: (
+              <span className="inline-flex items-center gap-1.5">
+                <span>Intrusions</span>
+                <span className="ui-badge">{tabCounts.intrusions}</span>
+              </span>
+            ),
+          },
+          {
+            value: "exits" as const,
+            id: "alerts-tab-exits",
+            controls: "alerts-tabpanel",
+            icon: <ShieldCheckIcon className="w-3.5 h-3.5" />,
+            label: (
+              <span className="inline-flex items-center gap-1.5">
+                <span>Exits</span>
+                <span className="ui-badge">{tabCounts.exits}</span>
+              </span>
+            ),
+          },
+          {
+            value: "anpr" as const,
+            id: "alerts-tab-anpr",
+            controls: "alerts-tabpanel",
+            icon: <VideoIcon className="w-3.5 h-3.5" />,
+            label: (
+              <span className="inline-flex items-center gap-1.5">
+                <span>ANPR Sightings</span>
+                <span className="ui-badge">{tabCounts.anpr}</span>
+              </span>
+            ),
+          },
+          {
+            value: "system" as const,
+            id: "alerts-tab-system",
+            controls: "alerts-tabpanel",
+            icon: <SparkIcon className="w-3.5 h-3.5" />,
+            label: (
+              <span className="inline-flex items-center gap-1.5">
+                <span>System</span>
+                <span className="ui-badge">{tabCounts.system}</span>
+              </span>
+            ),
+          },
+        ]}
+      />
 
       {/* Filter and Search Bar */}
       <search aria-label="Filter and search alerts" className="ui-panel p-3 flex flex-col md:flex-row md:items-center gap-2.5">
         <div className="flex-1 min-w-[200px]">
-          <input
+          <GlassInput
+            size="md"
             type="search"
             aria-label="Search alerts by suspect, track ID, camera, or rule"
             placeholder="Search alerts by suspect, track ID, camera, or rule..."
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="ui-input"
+            onValueChange={setSearchQuery}
+            className="w-full"
           />
         </div>
 
@@ -540,7 +585,7 @@ export function Alerts() {
             value={selectedCamera}
             onChange={(e) => setSelectedCamera(e.target.value)}
             aria-label="Filter by camera feed"
-            className="ui-select !w-auto min-w-[160px] cursor-pointer"
+            className="ui-select !h-10 !rounded-full !w-auto min-w-[160px] cursor-pointer"
           >
             <option value="all">All Cameras ({cameras.length})</option>
             {cameras.map((c) => (
@@ -554,7 +599,7 @@ export function Alerts() {
             value={threatFilter}
             onChange={(e) => setThreatFilter(e.target.value)}
             aria-label="Filter by threat priority"
-            className="ui-select !w-auto min-w-[140px] cursor-pointer"
+            className="ui-select !h-10 !rounded-full !w-auto min-w-[140px] cursor-pointer"
           >
             <option value="all">All Priorities</option>
             <option value="CRITICAL">Critical Only</option>
@@ -563,15 +608,12 @@ export function Alerts() {
             <option value="LOW">Low</option>
           </select>
 
-          <label className="inline-flex h-8 items-center gap-2 rounded-[var(--r-control)] border border-[var(--line)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--ink)] cursor-pointer select-none hover:border-[var(--line-strong)] transition-colors">
-            <input
-              type="checkbox"
-              checked={showAcknowledged}
-              onChange={(e) => setShowAcknowledged(e.target.checked)}
-              className="h-3.5 w-3.5 cursor-pointer"
-            />
-            <span>Show Acknowledged</span>
-          </label>
+          <Checkbox
+            checked={showAcknowledged}
+            onChange={setShowAcknowledged}
+            label="Show Acknowledged"
+            size="sm"
+          />
         </div>
       </search>
 
@@ -633,15 +675,17 @@ export function Alerts() {
                     <span className="text-xs font-mono text-[var(--ink-muted)] whitespace-nowrap">
                       {formatTime(s.timestamp)}
                     </span>
-                    <button
+                    <GlassButton
                       type="button"
+                      size="sm"
+                      material="clear"
                       onClick={() => void handleFlagPlate(s)}
-                      className="ui-btn ui-btn-compact"
                       title="Enroll this vehicle plate onto the active security watchlist"
+                      icon={<CrosshairIcon className="w-3.5 h-3.5 text-[var(--signal)]" />}
+                      iconPosition="start"
                     >
-                      <CrosshairIcon className="w-3.5 h-3.5 text-[var(--signal)]" />
-                      <span>Flag Watchlist</span>
-                    </button>
+                      Flag Watchlist
+                    </GlassButton>
                   </div>
                 </div>
               );
@@ -798,15 +842,17 @@ export function Alerts() {
                   </span>
 
                   {(ev.snapshot_url || ev.crop_url) && (
-                    <button
+                    <GlassButton
                       type="button"
+                      size="sm"
+                      material="clear"
                       onClick={() => setSelectedEvidenceEvent(ev)}
-                      className="ui-btn ui-btn-compact"
                       title="View forensic snapshots and target crop"
+                      icon={<ImageIcon className="w-3.5 h-3.5 text-[var(--accent)]" />}
+                      iconPosition="start"
                     >
-                      <ImageIcon className="w-3.5 h-3.5 text-[var(--accent)]" />
-                      <span>Evidence</span>
-                    </button>
+                      Evidence
+                    </GlassButton>
                   )}
 
                   {ev.acknowledged ? (
@@ -814,14 +860,15 @@ export function Alerts() {
                       Acknowledged
                     </span>
                   ) : (
-                    <button
+                    <GlassButton
                       type="button"
+                      size="sm"
+                      material="clear"
                       onClick={() => void handleAcknowledge(ids)}
-                      className="ui-btn ui-btn-compact"
                       title="Acknowledge and persist alert dismissal"
                     >
                       Acknowledge
-                    </button>
+                    </GlassButton>
                   )}
                 </div>
               </div>

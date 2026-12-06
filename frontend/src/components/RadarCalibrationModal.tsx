@@ -9,6 +9,11 @@ import {
 import { CrosshairIcon, CheckCircleIcon, AlertTriangleIcon } from "./Icons";
 import { clientToNorm } from "./useCanvasCoords";
 import { ModalShell } from "./ui/ModalShell";
+import { GlassButton } from "@/components/liquid-glass";
+import { GlassInput } from "@/components/liquid-glass/glass-input";
+import { RangeSlider } from "@/components/liquid-glass/controls/RangeSlider";
+import { resolveIsDark, subscribeThemeChange } from "../lib/theme";
+import { toast } from "@/components/liquid-glass/glass-toast";
 
 export interface RadarCalibrationModalProps {
   isOpen: boolean;
@@ -33,7 +38,12 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
   const customWidthId = useId();
   const customDepthId = useId();
   const customNearId = useId();
-  const azimuthRangeId = useId();
+  const [isDark, setIsDark] = useState<boolean>(() => resolveIsDark());
+  useEffect(() => {
+    return subscribeThemeChange((_pref, dark) => setIsDark(dark));
+  }, []);
+  const accentHex = isDark ? "#3898ff" : "#0077ed";
+  const resolvedTheme = isDark ? "dark" : "light";
   const { data: cameras = [] } = useCameras(isOpen);
   const [selectedCameraId, setSelectedCameraId] = useState<string>(
     initialCameraId || (cameras[0]?.id ?? "")
@@ -166,6 +176,7 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
       };
 
       await calibrateRadar(payload);
+      toast.success(`Radar homography saved for ${activeCamera.name}`);
       if (statusTimerRef.current !== null) {
         window.clearTimeout(statusTimerRef.current);
       }
@@ -445,42 +456,45 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
                     <label htmlFor={customWidthId} className="text-[11px] font-mono text-[var(--ink-muted)] block mb-1">
                       Width (m)
                     </label>
-                    <input
+                    <GlassInput
                       id={customWidthId}
                       type="number"
+                      size="sm"
                       step="0.5"
                       min="1"
-                      value={customWidth}
-                      onChange={(e) => setCustomWidth(parseFloat(e.target.value) || 1)}
-                      className="ui-input font-mono px-2 py-1"
+                      value={String(customWidth)}
+                      onValueChange={(v) => setCustomWidth(parseFloat(v) || 1)}
+                      className="font-mono"
                     />
                   </div>
                   <div>
                     <label htmlFor={customDepthId} className="text-[11px] font-mono text-[var(--ink-muted)] block mb-1">
                       Depth (m)
                     </label>
-                    <input
+                    <GlassInput
                       id={customDepthId}
                       type="number"
+                      size="sm"
                       step="1"
                       min="1"
-                      value={customDepth}
-                      onChange={(e) => setCustomDepth(parseFloat(e.target.value) || 5)}
-                      className="ui-input font-mono px-2 py-1"
+                      value={String(customDepth)}
+                      onValueChange={(v) => setCustomDepth(parseFloat(v) || 5)}
+                      className="font-mono"
                     />
                   </div>
                   <div>
                     <label htmlFor={customNearId} className="text-[11px] font-mono text-[var(--ink-muted)] block mb-1">
                       Near (m)
                     </label>
-                    <input
+                    <GlassInput
                       id={customNearId}
                       type="number"
+                      size="sm"
                       step="1"
                       min="0"
-                      value={customNear}
-                      onChange={(e) => setCustomNear(parseFloat(e.target.value) || 0)}
-                      className="ui-input font-mono px-2 py-1"
+                      value={String(customNear)}
+                      onValueChange={(v) => setCustomNear(parseFloat(v) || 0)}
+                      className="font-mono"
                     />
                   </div>
                 </div>
@@ -488,19 +502,22 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
 
               <div>
                 <div className="flex items-center justify-between text-xs font-semibold text-[var(--ink-strong)] mb-1">
-                  <label htmlFor={azimuthRangeId}>Camera Optical Heading (Azimuth)</label>
+                  <span>Camera Optical Heading (Azimuth)</span>
                   <span className="font-mono text-[var(--accent)]">{azimuthDeg}°</span>
                 </div>
-                <input
-                  id={azimuthRangeId}
-                  type="range"
-                  min="0"
-                  max="359"
+                <RangeSlider
+                  label=""
+                  min={0}
+                  max={359}
+                  step={1}
+                  size="sm"
                   value={azimuthDeg}
-                  onChange={(e) => setAzimuthDeg(parseInt(e.target.value))}
-                  className="w-full cursor-pointer"
+                  onChange={(v) => setAzimuthDeg(Math.round(v))}
+                  showValue={false}
+                  color={accentHex}
+                  theme={resolvedTheme}
                 />
-                <div className="flex justify-between text-[11px] font-mono text-[var(--ink-muted)]">
+                <div className="flex justify-between text-[11px] font-mono text-[var(--ink-muted)] mt-1">
                   <span>0° (N)</span>
                   <span>90° (E)</span>
                   <span>180° (S)</span>
@@ -510,17 +527,21 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
             </div>
 
             <div className="space-y-2 pt-3 border-t border-[var(--line)]">
-              <button
+              <GlassButton
                 type="button"
+                size="md"
+                material="tinted"
+                icon={<CrosshairIcon className="w-4 h-4" />}
                 onClick={handleSaveCalibration}
                 disabled={saving || points.length < 4}
-                className="ui-btn-primary w-full"
+                className="w-full bg-[var(--accent)] text-white"
               >
-                <CrosshairIcon className="w-4 h-4" />
-                <span>{saving ? "Computing Matrix..." : "Apply & Save Calibration"}</span>
-              </button>
-              <button
+                {saving ? "Computing Matrix..." : "Apply & Save Calibration"}
+              </GlassButton>
+              <GlassButton
                 type="button"
+                size="md"
+                material="clear"
                 onClick={() => {
                   setPoints([
                     [0.25, 0.85],
@@ -530,10 +551,10 @@ export const RadarCalibrationModal = memo(function RadarCalibrationModal({
                   ]);
                   setActivePointIdx(null);
                 }}
-                className="ui-btn w-full"
+                className="w-full"
               >
                 Reset Default Points
-              </button>
+              </GlassButton>
             </div>
           </div>
         </div>

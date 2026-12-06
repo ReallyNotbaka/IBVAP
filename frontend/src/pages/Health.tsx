@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { GlassButton } from "@/components/liquid-glass";
+import { toast } from "@/components/liquid-glass/glass-toast";
 import {
   useSystemHealth,
   useCameras,
@@ -33,10 +35,11 @@ function CameraHealthRow({ camera }: { camera: Camera }) {
       await reconnectCamera(camera.id);
       await qc.invalidateQueries({ queryKey: ["camera-health", camera.id] });
       await qc.invalidateQueries({ queryKey: ["cameras"] });
+      toast.success("Camera reconnected");
     } catch (err) {
-      setReconnectError(
-        err instanceof Error && err.message ? err.message : "Reconnect request failed.",
-      );
+      const msg = err instanceof Error && err.message ? err.message : "Reconnect request failed.";
+      setReconnectError(msg);
+      toast.error(msg);
     } finally {
       setReconnecting(false);
     }
@@ -96,15 +99,16 @@ function CameraHealthRow({ camera }: { camera: Camera }) {
         </div>
 
         <div className="flex flex-col items-end gap-1 shrink-0">
-          <button
+          <GlassButton
             type="button"
+            size="sm"
+            material="clear"
             onClick={handleReconnect}
             disabled={reconnecting || isDisabled}
             title={isDisabled ? "Camera is disabled" : undefined}
-            className="ui-btn ui-btn-compact"
           >
             {reconnecting ? "Reconnecting..." : "Reconnect"}
-          </button>
+          </GlassButton>
           {reconnectError && (
             <span role="alert" className="text-[11px] font-medium text-[var(--signal)]">
               {reconnectError}
@@ -262,13 +266,14 @@ export function Health() {
         icon={<CpuIcon className="w-5 h-5" />}
         badge={<span className="ui-badge ui-badge-ok">Telemetry</span>}
         actions={
-          <button
+          <GlassButton
             type="button"
+            size="sm"
+            material="clear"
             onClick={() => refetchHealth()}
-            className="ui-btn ui-btn-compact"
           >
             Refresh Telemetry
-          </button>
+          </GlassButton>
         }
       />
 
@@ -355,13 +360,15 @@ export function Health() {
             <p className="text-xs font-medium text-[var(--ink-strong)]">
               System health telemetry is temporarily unavailable.
             </p>
-            <button
+            <GlassButton
               type="button"
+              size="sm"
+              material="tinted"
+              className="bg-[var(--accent)] text-white"
               onClick={() => void refetchHealth()}
-              className="ui-btn-primary ui-btn-compact"
             >
               Try again
-            </button>
+            </GlassButton>
           </div>
         )}
 

@@ -19,6 +19,10 @@ import {
 } from "./Icons";
 import { ModalShell } from "./ui/ModalShell";
 import { PortAllowlistField } from "./ui/PortAllowlistField";
+import { GlassButton } from "@/components/liquid-glass";
+import { GlassInput } from "@/components/liquid-glass/glass-input";
+import { Checkbox } from "@/components/liquid-glass/controls/Checkbox";
+import { toast } from "@/components/liquid-glass/glass-toast";
 
 type StreamProtocol = "http" | "https" | "rtsp" | "rtsps" | "file";
 
@@ -84,7 +88,6 @@ export const ConnectModal = memo(function ConnectModal() {
   const protoId = useId();
   const portId = useId();
   const pathId = useId();
-  const saveCamId = useId();
   const authPanelId = useId();
   const portsPanelId = useId();
   const authUserId = useId();
@@ -417,6 +420,7 @@ export const ConnectModal = memo(function ConnectModal() {
         signal: ctrl.signal,
       });
       await qc.invalidateQueries({ queryKey: ["cameras"] });
+      toast.success(`Added ${cameraName}`);
       setStep(1);
       setResult(null);
       setAddress("");
@@ -488,13 +492,14 @@ export const ConnectModal = memo(function ConnectModal() {
             <label htmlFor={hostId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1.5">
               Stream URL or IP
             </label>
-            <input
+            <GlassInput
               ref={hostInputRef}
               id={hostId}
               name="stream_url"
               type="text"
+              size="md"
               value={address}
-              onChange={(e) => handleAddressChange(e.target.value)}
+              onValueChange={handleAddressChange}
               placeholder="e.g. 192.168.1.50 or 10.106.31.201:8000"
               autoComplete="off"
               autoCorrect="off"
@@ -505,7 +510,7 @@ export const ConnectModal = memo(function ConnectModal() {
               aria-invalid={hostError ? "true" : "false"}
               aria-describedby={hostError ? `${hostHintId} ${hostErrorId}` : hostHintId}
               autoFocus
-              className="ui-input font-mono"
+              className="font-mono"
             />
             <p id={hostHintId} className="mt-1.5 text-[11px] text-[var(--ink-muted)]">
               Paste a full URL (such as <span className="font-mono text-[var(--ink)]">rtsps://192.0.0.8:8554/live</span>) or enter an IP below.
@@ -536,7 +541,7 @@ export const ConnectModal = memo(function ConnectModal() {
                     value={protocol}
                     onChange={(e) => setProtocol(e.target.value as StreamProtocol)}
                     data-testid="camera-protocol"
-                    className="ui-select w-full font-mono"
+                    className="ui-select h-10 w-full rounded-full font-mono"
                   >
                     <option value="http">http://</option>
                     <option value="https">https://</option>
@@ -549,12 +554,13 @@ export const ConnectModal = memo(function ConnectModal() {
                   <label htmlFor={portId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1.5">
                     Port
                   </label>
-                  <input
+                  <GlassInput
                     id={portId}
                     name="port"
                     type="text"
+                    size="md"
                     value={port}
-                    onChange={(e) => handlePortChange(e.target.value)}
+                    onValueChange={handlePortChange}
                     placeholder={defaultPortPlaceholder}
                     inputMode="numeric"
                     pattern="[0-9]*"
@@ -563,7 +569,7 @@ export const ConnectModal = memo(function ConnectModal() {
                     autoCorrect="off"
                     spellCheck={false}
                     data-testid="camera-port"
-                    className="ui-input font-mono"
+                    className="font-mono"
                   />
                 </div>
 
@@ -571,19 +577,20 @@ export const ConnectModal = memo(function ConnectModal() {
                   <label htmlFor={pathId} className="block text-xs font-semibold text-[var(--ink-strong)] mb-1.5">
                     Path <span className="font-normal text-[var(--ink-subtle)]">(optional)</span>
                   </label>
-                  <input
+                  <GlassInput
                     id={pathId}
                     name="stream_path"
                     type="text"
+                    size="md"
                     value={streamPath}
-                    onChange={(e) => setStreamPath(e.target.value)}
+                    onValueChange={setStreamPath}
                     placeholder={protocol.startsWith("rtsp") ? "live" : "video"}
                     autoComplete="off"
                     autoCorrect="off"
                     autoCapitalize="none"
                     spellCheck={false}
                     data-testid="camera-path"
-                    className="ui-input font-mono"
+                    className="font-mono"
                   />
                 </div>
               </div>
@@ -608,15 +615,17 @@ export const ConnectModal = memo(function ConnectModal() {
                       Port <strong className="font-mono">:{unallowedPort}</strong> isn&apos;t allowed yet.
                     </span>
                   </span>
-                  <button
+                  <GlassButton
                     type="button"
+                    size="sm"
+                    material="clear"
                     disabled={allowingPort}
                     onClick={() => void handleAllowSinglePort(unallowedPort)}
                     data-testid="quick-allow-port-btn"
-                    className="ui-btn ui-btn-compact shrink-0"
+                    className="shrink-0"
                   >
                     {allowingPort ? "Allowing..." : `Allow :${unallowedPort}`}
-                  </button>
+                  </GlassButton>
                 </div>
               )}
             </div>
@@ -624,48 +633,45 @@ export const ConnectModal = memo(function ConnectModal() {
 
           {/* Disclosure Toggles & Persistence Checkbox */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5 text-xs">
-            <div className="flex items-center gap-4">
-              <button
+            <div className="flex items-center gap-2">
+              <GlassButton
                 type="button"
+                size="sm"
+                material="clear"
+                icon={showAuth ? <ChevronUpIcon className="w-3.5 h-3.5" /> : <ChevronDownIcon className="w-3.5 h-3.5" />}
+                iconPosition="end"
                 onClick={() => setShowAuth((v) => !v)}
                 data-testid="toggle-auth"
                 aria-expanded={showAuth}
                 aria-controls={authPanelId}
-                className="inline-flex items-center gap-1 font-medium text-[var(--ink-muted)] hover:text-[var(--ink-strong)] cursor-pointer transition-colors"
               >
-                <span>Credentials</span>
-                {showAuth ? <ChevronUpIcon className="w-3.5 h-3.5" /> : <ChevronDownIcon className="w-3.5 h-3.5" />}
-              </button>
+                Credentials
+              </GlassButton>
 
               {protocol !== "file" && (
-                <button
+                <GlassButton
                   type="button"
+                  size="sm"
+                  material="clear"
+                  icon={showPorts ? <ChevronUpIcon className="w-3.5 h-3.5" /> : <ChevronDownIcon className="w-3.5 h-3.5" />}
+                  iconPosition="end"
                   onClick={() => setShowPorts((v) => !v)}
                   data-testid="toggle-ports"
                   aria-expanded={showPorts}
                   aria-controls={portsPanelId}
-                  className="inline-flex items-center gap-1 font-medium text-[var(--ink-muted)] hover:text-[var(--ink-strong)] cursor-pointer transition-colors"
                 >
                   <ShieldCheckIcon className="w-3.5 h-3.5" />
                   <span>Allowed ports ({allowedPorts.length})</span>
-                  {showPorts ? <ChevronUpIcon className="w-3.5 h-3.5" /> : <ChevronDownIcon className="w-3.5 h-3.5" />}
-                </button>
+                </GlassButton>
               )}
             </div>
 
-            <div className="inline-flex items-center gap-2">
-              <input
-                id={saveCamId}
-                name="save_camera"
-                type="checkbox"
-                checked={!temporary}
-                onChange={(e) => setTemporary(!e.target.checked)}
-                className="h-3.5 w-3.5 cursor-pointer"
-              />
-              <label htmlFor={saveCamId} className="text-xs font-medium text-[var(--ink)] cursor-pointer select-none">
-                Save camera
-              </label>
-            </div>
+            <Checkbox
+              size="sm"
+              checked={!temporary}
+              onChange={(checked) => setTemporary(!checked)}
+              label="Save camera"
+            />
           </div>
 
           {showAuth && (
@@ -675,53 +681,53 @@ export const ConnectModal = memo(function ConnectModal() {
                   <label htmlFor={authUserId} className="block text-[11px] font-semibold text-[var(--ink-muted)] mb-1">
                     Username
                   </label>
-                  <input
+                  <GlassInput
                     ref={usernameInputRef}
                     id={authUserId}
                     name="camera_username"
                     type="text"
+                    size="md"
                     value={username}
-                    onChange={(e) => setUsername(e.target.value)}
+                    onValueChange={setUsername}
                     placeholder="admin"
                     autoComplete="off"
                     autoCorrect="off"
                     autoCapitalize="none"
                     spellCheck={false}
                     data-testid="username"
-                    className="ui-input"
                   />
                 </div>
                 <div>
                   <label htmlFor={authPassId} className="block text-[11px] font-semibold text-[var(--ink-muted)] mb-1">
                     Password
                   </label>
-                  <div className="relative flex items-center">
-                    <input
-                      ref={passwordInputRef}
-                      id={authPassId}
-                      name="camera_password"
-                      type={showPassword ? "text" : "password"}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="••••••••"
-                      autoComplete="new-password"
-                      autoCorrect="off"
-                      autoCapitalize="none"
-                      spellCheck={false}
-                      data-testid="password"
-                      className="ui-input pr-14"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      aria-pressed={showPassword}
-                      data-testid="toggle-password-visibility"
-                      className="absolute right-1.5 rounded-[var(--r-control)] px-2 py-1 text-[11px] font-semibold text-[var(--ink-muted)] hover:text-[var(--ink-strong)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
-                    >
-                      {showPassword ? "Hide" : "Show"}
-                      <span className="sr-only"> password</span>
-                    </button>
-                  </div>
+                  <GlassInput
+                    ref={passwordInputRef}
+                    id={authPassId}
+                    name="camera_password"
+                    type={showPassword ? "text" : "password"}
+                    size="md"
+                    value={password}
+                    onValueChange={setPassword}
+                    placeholder="••••••••"
+                    autoComplete="new-password"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    data-testid="password"
+                    end={
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-pressed={showPassword}
+                        data-testid="toggle-password-visibility"
+                        className="rounded-[var(--r-control)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink-muted)] hover:text-[var(--ink-strong)] cursor-pointer transition-colors"
+                      >
+                        {showPassword ? "Hide" : "Show"}
+                        <span className="sr-only"> password</span>
+                      </button>
+                    }
+                  />
                 </div>
               </div>
               <p className="text-[11px] text-[var(--ink-muted)] leading-snug">
@@ -748,17 +754,19 @@ export const ConnectModal = memo(function ConnectModal() {
           )}
 
           <div className="pt-3 flex items-center justify-end gap-2 border-t border-[var(--line)]">
-            <button type="button" onClick={handleClose} className="ui-btn">
+            <GlassButton type="button" size="md" material="clear" onClick={handleClose}>
               Cancel
-            </button>
-            <button
+            </GlassButton>
+            <GlassButton
               type="submit"
+              size="md"
+              material="tinted"
               disabled={loading}
               data-testid="test-connection"
-              className="ui-btn-primary"
+              className="bg-[var(--accent)] text-white"
             >
               {loading ? "Testing..." : "Test connection"}
-            </button>
+            </GlassButton>
           </div>
         </form>
       )}
@@ -824,22 +832,26 @@ export const ConnectModal = memo(function ConnectModal() {
           )}
           {result && result.result !== "ok" && (
             <div className="pt-2 flex flex-wrap items-center justify-end gap-2 border-t border-[var(--line)]">
-              <button
+              <GlassButton
                 type="button"
+                size="md"
+                material="clear"
                 onClick={() => {
                   if (result.result === "auth_failed") {
                     setShowAuth(true);
                   }
                   setStep(1);
                 }}
-                className="ui-btn"
               >
                 Edit connection
-              </button>
+              </GlassButton>
               {result.result === "auth_failed" && (
-                <button
+                <GlassButton
                   type="button"
+                  size="md"
+                  material="tinted"
                   data-testid="edit-credentials-btn"
+                  className="bg-[var(--accent)] text-white"
                   onClick={() => {
                     setShowAuth(true);
                     setStep(1);
@@ -851,36 +863,39 @@ export const ConnectModal = memo(function ConnectModal() {
                       }
                     });
                   }}
-                  className="ui-btn-primary"
                 >
                   {username || password ? "Update credentials" : "Enter credentials"}
-                </button>
+                </GlassButton>
               )}
               {suggestedScheme && (
-                <button
+                <GlassButton
                   type="button"
+                  size="md"
+                  material="tinted"
                   disabled={loading}
                   data-testid="switch-protocol-retry-btn"
+                  className="bg-[var(--accent)] text-white"
                   onClick={() => void doTest(suggestedScheme)}
-                  className="ui-btn-primary"
                 >
                   {`Switch to ${suggestedScheme}:// & retry`}
-                </button>
+                </GlassButton>
               )}
               {blockedPortToAllow !== null && (
-                <button
+                <GlassButton
                   type="button"
+                  size="md"
+                  material="tinted"
                   disabled={allowingPort || loading}
                   data-testid="allow-and-retry-btn"
+                  className="bg-[var(--accent)] text-white"
                   onClick={() => {
                     void handleAllowSinglePort(blockedPortToAllow).then((ok) => {
                       if (ok) void doTest();
                     });
                   }}
-                  className="ui-btn-primary"
                 >
                   {allowingPort ? "Allowing..." : `Allow :${blockedPortToAllow} & retry`}
-                </button>
+                </GlassButton>
               )}
             </div>
           )}
@@ -915,18 +930,20 @@ export const ConnectModal = memo(function ConnectModal() {
             </div>
           </div>
           <div className="pt-2 flex justify-end gap-2 border-t border-[var(--line)]">
-            <button type="button" onClick={() => setStep(1)} className="ui-btn">
+            <GlassButton type="button" size="md" material="clear" onClick={() => setStep(1)}>
               Edit
-            </button>
-            <button
+            </GlassButton>
+            <GlassButton
               type="button"
+              size="md"
+              material="tinted"
               onClick={() => void doSave()}
               disabled={saving}
               data-testid="continue"
-              className="ui-btn-primary"
+              className="bg-[var(--accent)] text-white"
             >
               {saving ? "Adding..." : "Add camera"}
-            </button>
+            </GlassButton>
           </div>
           {saveError && (
             <p

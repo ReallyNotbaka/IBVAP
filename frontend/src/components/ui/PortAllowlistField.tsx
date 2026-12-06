@@ -1,4 +1,6 @@
 import { memo, useId, useState, type KeyboardEvent } from "react";
+import { GlassButton } from "@/components/liquid-glass";
+import { GlassInput } from "@/components/liquid-glass/glass-input";
 import { AlertTriangleIcon, CloseIcon } from "../Icons";
 
 export interface PortAllowlistFieldProps {
@@ -110,9 +112,11 @@ export const PortAllowlistField = memo(function PortAllowlistField({
       </div>
 
       <div className="flex items-center gap-2">
-        <input
+        <GlassInput
           id={inputId}
           name="allowed_port"
+          size="md"
+          clearable={false}
           type="text"
           inputMode="numeric"
           pattern="[0-9]*"
@@ -124,8 +128,8 @@ export const PortAllowlistField = memo(function PortAllowlistField({
           disabled={disabled || busy}
           aria-invalid={error ? "true" : "false"}
           aria-describedby={error ? `${hintId} ${errorId}` : hintId}
-          onChange={(e) => {
-            setDraft(e.target.value.replace(/\D/g, ""));
+          onValueChange={(next) => {
+            setDraft(next.replace(/\D/g, ""));
             if (error) setError("");
           }}
           onBlur={() => {
@@ -136,17 +140,19 @@ export const PortAllowlistField = memo(function PortAllowlistField({
           onKeyDown={handleKeyDown}
           placeholder="Add port (e.g. 4444)"
           data-testid="allow-port-input"
-          className="ui-input font-mono flex-1 min-w-0"
+          className="flex-1 min-w-0 font-mono"
         />
-        <button
+        <GlassButton
           type="button"
+          size="md"
+          material="clear"
           onClick={() => void handleAddPort()}
           disabled={disabled || busy}
           data-testid="allow-port-btn"
-          className="ui-btn shrink-0"
+          className="shrink-0"
         >
           {busy ? "Saving..." : "Allow port"}
-        </button>
+        </GlassButton>
       </div>
 
       {error && (

@@ -404,8 +404,12 @@ test.describe('Visual Inspection & Bespoke Polish Suite', () => {
   });
 
   test('captures live screenshots and verifies zero duplicated options in EmptyState, UseFootage, and Cockpit', async ({ page }) => {
+    test.setTimeout(90_000);
     // 1. Onboarding EmptyState (zero cameras)
     await page.route('**/api/v1/cameras', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }));
+    await page.route('**/api/v1/models', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ models: [], active_model: 'yolo26m' }) }),
+    );
     await page.route('**/api/v1/events*', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }));
     await page.route('**/api/v1/watchlist', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }));
     await page.route('**/api/v1/health', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok' }) }));

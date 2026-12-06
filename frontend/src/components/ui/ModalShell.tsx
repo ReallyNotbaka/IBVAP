@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
+import { GlassButton } from "@/components/liquid-glass";
 import { CloseIcon } from "../Icons";
 
 export interface ModalShellProps {
@@ -149,20 +150,22 @@ export function ModalShell({
 
         <div className="flex items-center gap-2 shrink-0">
           {headerActions}
-          <button
+          <GlassButton
             type="button"
+            size="sm"
+            material="clear"
             onClick={onClose}
             aria-label="Close"
             title="Close"
-            className="ui-btn ui-btn-ghost ui-btn-compact ui-btn-icon"
+            className="w-8 !px-0"
           >
             <CloseIcon className="w-4 h-4" />
-          </button>
+          </GlassButton>
         </div>
       </div>
 
       {tabs && (
-        <div className="bg-[var(--bg-surface)] px-5 sm:px-6">{tabs}</div>
+        <div className="border-b border-[var(--line)] bg-[var(--bg-surface)] px-5 py-2.5 sm:px-6">{tabs}</div>
       )}
 
       <div className="flex-1 overflow-y-auto px-5 py-4 sm:px-6 sm:py-5">
